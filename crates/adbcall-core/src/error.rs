@@ -25,6 +25,14 @@ pub enum Error {
         stderr: String,
     },
 
+    /// The phone or Android version cannot do this (yet).
+    #[error("not supported: {0}")]
+    Unsupported(String),
+
+    /// The phone refused the request; holds the phone's reply.
+    #[error("the phone refused: {0}")]
+    Rejected(String),
+
     /// The phone's output did not have the expected shape.
     #[error("cannot parse phone output: {0}")]
     Parse(String),

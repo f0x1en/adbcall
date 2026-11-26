@@ -4,8 +4,10 @@ pub mod content;
 mod error;
 mod info;
 mod number;
+pub mod parts;
 mod phone;
 mod shell;
+pub mod sms;
 
 pub use error::{Error, Result};
 pub use info::{DeviceInfo, SimSlot};

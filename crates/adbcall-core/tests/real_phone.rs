@@ -67,3 +67,14 @@ async fn device_facts_and_sims() {
         sims.len()
     );
 }
+
+#[tokio::test]
+#[ignore = "needs a real phone"]
+async fn reads_sms_and_one_thread() {
+    let phone = adbcall_core::Phone::connect(phone().await).await.unwrap();
+    let sms = phone.sms(100).await.unwrap();
+    assert!(sms.windows(2).all(|w| w[0].date >= w[1].date));
+    let thread = phone.sms_thread(sms[0].thread_id, 20).await.unwrap();
+    assert!(thread.iter().all(|m| m.thread_id == sms[0].thread_id));
+    println!("sms: {}, newest thread: {}", sms.len(), thread.len());
+}
