@@ -362,8 +362,8 @@ mod tests {
             split_rows(text),
             ["_id=1, body=a\nRow: 5 fake", "_id=2, body=b"]
         );
-        assert!(split_rows("No result found.\n").is_empty());
-        assert!(split_rows("").is_empty());
+        assert_eq!(split_rows("No result found.\n"), Vec::<&str>::new());
+        assert_eq!(split_rows(""), Vec::<&str>::new());
     }
 
     #[test]

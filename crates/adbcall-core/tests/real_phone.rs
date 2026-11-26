@@ -28,7 +28,7 @@ async fn sms_with_length_check() {
     .sort("date DESC LIMIT 300")
     .check_length();
     let rows = fetch(&phone().await, &q).await.unwrap();
-    assert!(!rows.is_empty());
+    assert_ne!(rows, Vec::new());
     assert!(
         rows.iter()
             .all(|r| r.get("date").is_some_and(|d| d.parse::<i64>().is_ok()))
