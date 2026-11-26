@@ -17,6 +17,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "adbcall-core"
+version = "0.1.0"
+dependencies = [
+ "adbcall-adb",
+ "proptest",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

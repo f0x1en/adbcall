@@ -1,0 +1,21 @@
+[package]
+name = "adbcall-core"
+description = "Phone features of adbcall (SMS, calls, contacts, SIM) on top of the adb shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+adbcall-adb = { version = "0.1.0", path = "../adbcall-adb" }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+proptest = "1.11.0"
+tokio = { version = "1.54.1", features = ["rt", "macros"] }

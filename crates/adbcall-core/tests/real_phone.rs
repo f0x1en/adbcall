@@ -1,0 +1,53 @@
+//! Real-phone checks of `content::fetch`. They print counts only, never message text.
+//! Run with a phone connected: `cargo test -p adbcall-core --test real_phone -- --ignored`
+
+use adbcall_adb::{AdbServer, DeviceState};
+use adbcall_core::AdbDevice;
+use adbcall_core::content::{Query, fetch};
+
+async fn phone() -> AdbDevice {
+    let adb = AdbServer::default();
+    let serial = adb
+        .devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.state == DeviceState::Device)
+        .expect("a connected, authorized phone")
+        .serial;
+    AdbDevice { adb, serial }
+}
+
+#[tokio::test]
+#[ignore = "needs a real phone"]
+async fn sms_with_length_check() {
+    let q = Query::new(
+        "content://sms",
+        &["thread_id", "address", "date", "type", "body"],
+    )
+    .sort("date DESC LIMIT 300")
+    .check_length();
+    let rows = fetch(&phone().await, &q).await.unwrap();
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| r.get("date").is_some_and(|d| d.parse::<i64>().is_ok()))
+    );
+    println!("sms rows: {}", rows.len());
+}
+
+#[tokio::test]
+#[ignore = "needs a real phone"]
+async fn call_log_without_length_check() {
+    let q = Query::new(
+        "content://call_log/calls",
+        &["date", "duration", "type", "number"],
+    )
+    .sort("date DESC LIMIT 200");
+    let rows = fetch(&phone().await, &q).await.unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.get("type").is_some_and(|t| t.parse::<u8>().is_ok()))
+    );
+    println!("call rows: {}", rows.len());
+}
