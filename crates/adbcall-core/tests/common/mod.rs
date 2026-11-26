@@ -23,6 +23,16 @@ pub struct SmsRow {
     pub body: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallRow {
+    pub id: i64,
+    pub number: String,
+    pub date: i64,
+    pub duration: i64,
+    pub kind: i64,
+    pub account: String,
+}
+
 /// What the fake radio does with a sent message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Radio {
@@ -44,6 +54,16 @@ pub struct FakePhone {
     pub store_e164: Option<String>,
     pub isms_reply: String,
     queries: Mutex<usize>,
+    pub calls: Mutex<Vec<CallRow>>,
+    /// Telecom's default outgoing account; `None` = ask every time.
+    pub default_outgoing: Mutex<Option<String>>,
+    /// `mCallState` per slot: 0 idle, 1 ringing, 2 off-hook.
+    pub call_state: Mutex<[u8; 2]>,
+    pub ringing_number: Mutex<String>,
+    /// (tel: URI, default outgoing account at the moment of dialing)
+    pub dialed: Mutex<Vec<(String, Option<String>)>>,
+    /// A dialed call goes off-hook at once.
+    pub connects: bool,
 }
 
 pub const OK_PARCEL: &str = "Result: Parcel(00000000    '....')\n";
@@ -58,6 +78,12 @@ impl FakePhone {
             store_e164: None,
             isms_reply: OK_PARCEL.into(),
             queries: Mutex::new(0),
+            calls: Mutex::new(Vec::new()),
+            default_outgoing: Mutex::new(Some("2".into())),
+            call_state: Mutex::new([0, 0]),
+            ringing_number: Mutex::new(String::new()),
+            dialed: Mutex::new(Vec::new()),
+            connects: true,
         }
     }
 
@@ -78,9 +104,61 @@ impl FakePhone {
         }
         if command.starts_with("dumpsys isub;") {
             return out(&format!(
-                "{ISUB}@@adbcall-split@@\n{}@@adbcall-split@@\n{REGISTRY}",
-                self.getprop()
+                "{ISUB}@@adbcall-split@@\n{}@@adbcall-split@@\n{}",
+                self.getprop(),
+                self.registry()
             ));
+        }
+        if command == "dumpsys telephony.registry" {
+            return out(&self.registry());
+        }
+        if command == "dumpsys telecom" {
+            let acct = self.default_outgoing.lock().unwrap().clone();
+            return out(&match acct {
+                Some(a) => format!(
+                    "  defaultOutgoing: ComponentInfo{{{SIM_SERVICE}}}, {a}, UserHandle{{0}}[0]\n"
+                ),
+                None => "  defaultOutgoing: null\n".into(),
+            });
+        }
+        if command.starts_with("telecom set-user-selected-outgoing-phone-account") {
+            let w = sh_words(command);
+            assert_eq!(w[2], SIM_SERVICE);
+            *self.default_outgoing.lock().unwrap() = Some(w[3].clone());
+            return out(&format!(
+                "Success - ComponentInfo{{{SIM_SERVICE}}}, {}, UserHandle{{0}} set as default outgoing account.\n",
+                w[3]
+            ));
+        }
+        if command
+            .starts_with("am start -n com.android.server.telecom/.components.UserCallActivity")
+        {
+            let w = sh_words(command);
+            let uri = w[w.iter().position(|x| x == "-d").unwrap() + 1].clone();
+            let acct = self.default_outgoing.lock().unwrap().clone();
+            self.dialed.lock().unwrap().push((uri, acct));
+            if self.connects {
+                self.call_state.lock().unwrap()[0] = 2;
+            }
+            return out("Starting: Intent { act=android.intent.action.CALL }\n");
+        }
+        if let Some(code) = command.strip_prefix("service call telecom ") {
+            let code: u32 = code.split(' ').next().unwrap().parse().unwrap();
+            let mut st = self.call_state.lock().unwrap();
+            return out(match code {
+                35 => {
+                    if st[0] == 1 {
+                        st[0] = 2;
+                    }
+                    OK_PARCEL
+                }
+                34 if st[0] != 0 => {
+                    st[0] = 0;
+                    "Result: Parcel(00000000 00000001   '........')\n"
+                }
+                34 => "Result: Parcel(00000000 00000000   '........')\n",
+                other => panic!("fake telecom has no code {other}"),
+            });
         }
         if command.starts_with("service call isms") {
             return self.isms(command);
@@ -154,6 +232,13 @@ impl FakePhone {
                 .position(|w| w == flag)
                 .map(|i| words[i + 1].clone())
         };
+        if arg("--uri").as_deref() == Some("content://call_log/calls") {
+            return self.call_log(
+                &arg("--projection").unwrap(),
+                arg("--where").as_deref(),
+                &arg("--sort").unwrap_or_default(),
+            );
+        }
         assert_eq!(arg("--uri").as_deref(), Some("content://sms"));
         let projection = arg("--projection").unwrap();
         let filter = arg("--where");
@@ -206,6 +291,52 @@ impl FakePhone {
             text = "No result found.\n".into();
         }
         out(&text)
+    }
+}
+
+impl FakePhone {
+    fn registry(&self) -> String {
+        let st = *self.call_state.lock().unwrap();
+        let num = self.ringing_number.lock().unwrap().clone();
+        format!(
+            "  Phone Id=0\n    mCallState={}\n    mCallIncomingNumber={num}\n{}  Phone Id=1\n    mCallState={}\n    mCallIncomingNumber=\n{}",
+            st[0], SIGNAL_0, st[1], SIGNAL_1
+        )
+    }
+
+    fn call_log(&self, projection: &str, filter: Option<&str>, sort: &str) -> ShellOutput {
+        let mut rows: Vec<CallRow> = self.calls.lock().unwrap().clone();
+        if let Some(id) = filter.and_then(|f| f.strip_prefix("_id=")) {
+            rows.retain(|r| r.id == id.parse::<i64>().unwrap());
+        }
+        rows.sort_by_key(|r| -r.date);
+        if let Some(n) = sort.split("LIMIT ").nth(1) {
+            rows.truncate(n.trim().parse().unwrap());
+        }
+        let mut text = String::new();
+        for (i, r) in rows.iter().enumerate() {
+            let fields: Vec<String> = projection
+                .split(':')
+                .map(|col| {
+                    let v = match col {
+                        "_id" => r.id.to_string(),
+                        "date" => r.date.to_string(),
+                        "duration" => r.duration.to_string(),
+                        "type" => r.kind.to_string(),
+                        "subscription_id" => r.account.clone(),
+                        "number" => r.number.clone(),
+                        other => panic!("fake call log has no column {other}"),
+                    };
+                    format!("{col}={v}")
+                })
+                .collect();
+            writeln!(text, "Row: {i} {}", fields.join(", ")).unwrap();
+        }
+        out(if text.is_empty() {
+            "No result found.\n"
+        } else {
+            &text
+        })
     }
 }
 
@@ -289,9 +420,9 @@ SubscriptionController:
 ++++++++++++++++++++++++++++++++
 ";
 
-const REGISTRY: &str = "\
-  Phone Id=0
-    mSignalStrength=SignalStrength:{mCdma=Invalid,mGsm=Invalid,mWcdma=Invalid,mTdscdma=Invalid,mLte=CellSignalStrengthLte: rssi=-51 rsrp=-81 rsrq=-14 rssnr=3 cqi=2147483647 ta=2147483647 level=4 parametersUseForLevel=0,mNr=Invalid,SignalBarInfo{ lteLevel=4 },rat=14,primary=CellSignalStrengthLte}
-  Phone Id=1
-    mSignalStrength=SignalStrength:{mCdma=Invalid,mGsm=Invalid,mWcdma=Invalid,mTdscdma=Invalid,mLte=CellSignalStrengthLte: rssi=-60 rsrp=-95 rsrq=-14 rssnr=3 cqi=2147483647 ta=2147483647 level=3 parametersUseForLevel=0,mNr=Invalid,SignalBarInfo{ lteLevel=3 },rat=14,primary=CellSignalStrengthLte}
+const SIM_SERVICE: &str =
+    "com.android.phone/com.android.services.telephony.TelephonyConnectionService";
+
+const SIGNAL_0: &str = "    mSignalStrength=SignalStrength:{mCdma=Invalid,mGsm=Invalid,mWcdma=Invalid,mTdscdma=Invalid,mLte=CellSignalStrengthLte: rssi=-51 rsrp=-81 rsrq=-14 rssnr=3 cqi=2147483647 ta=2147483647 level=4 parametersUseForLevel=0,mNr=Invalid,SignalBarInfo{ lteLevel=4 },rat=14,primary=CellSignalStrengthLte}\n";
+const SIGNAL_1: &str = "    mSignalStrength=SignalStrength:{mCdma=Invalid,mGsm=Invalid,mWcdma=Invalid,mTdscdma=Invalid,mLte=CellSignalStrengthLte: rssi=-60 rsrp=-95 rsrq=-14 rssnr=3 cqi=2147483647 ta=2147483647 level=3 parametersUseForLevel=0,mNr=Invalid,SignalBarInfo{ lteLevel=3 },rat=14,primary=CellSignalStrengthLte}
 ";

@@ -78,3 +78,21 @@ async fn reads_sms_and_one_thread() {
     assert!(thread.iter().all(|m| m.thread_id == sms[0].thread_id));
     println!("sms: {}, newest thread: {}", sms.len(), thread.len());
 }
+
+#[tokio::test]
+#[ignore = "needs a real phone"]
+async fn call_log_states_and_idle_hang_up() {
+    let phone = adbcall_core::Phone::connect(phone().await).await.unwrap();
+    let calls = phone.calls(50).await.unwrap();
+    assert!(calls.windows(2).all(|w| w[0].date >= w[1].date));
+    let states = phone.call_states().await.unwrap();
+    assert_eq!(states.len(), phone.sims().await.unwrap().len());
+    // with no call active this is a no-op that only proves the code and permission
+    if states
+        .iter()
+        .all(|s| *s == adbcall_core::calls::CallState::Idle)
+    {
+        assert!(!phone.hang_up().await.unwrap());
+    }
+    println!("calls: {}, slots: {}", calls.len(), states.len());
+}

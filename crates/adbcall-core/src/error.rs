@@ -25,6 +25,10 @@ pub enum Error {
         stderr: String,
     },
 
+    /// The caller passed a value that cannot be used (e.g. a number with letters).
+    #[error("invalid input: {0}")]
+    Invalid(String),
+
     /// The phone or Android version cannot do this (yet).
     #[error("not supported: {0}")]
     Unsupported(String),

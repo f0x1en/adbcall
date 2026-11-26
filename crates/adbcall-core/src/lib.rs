@@ -1,5 +1,6 @@
 //! Phone features of adbcall on top of the adb shell.
 
+pub mod calls;
 pub mod content;
 mod error;
 mod info;
