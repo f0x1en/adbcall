@@ -172,10 +172,11 @@ pub async fn fetch<S: Shell>(shell: &S, query: &Query) -> Result<Vec<Row>> {
         // text of an unclean row may have come out of the row before it (an injected
         // `Row: N` line ends that row early), so a row is trusted only if the next one is clean
         let next_clean = clean.get(i + 1).copied().unwrap_or(true);
-        if clean[i] && next_clean {
-            if let Some(row) = parsed[i].take() {
-                good.insert(row.id, row);
-            }
+        if clean[i]
+            && next_clean
+            && let Some(row) = parsed[i].take()
+        {
+            good.insert(row.id, row);
         }
     }
 

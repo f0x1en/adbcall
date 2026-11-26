@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-use adbcall_core::calls::{Call, CallKind, CallState};
+use adbcall_core::calls::{Call, CallState};
 use adbcall_core::contacts::{Contact, ContactSource, Store};
 use adbcall_core::sms::{SendReport, SendStatus, Sms, SmsKind};
 use adbcall_core::{DeviceInfo, Number, SimSlot};
@@ -15,7 +15,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use crate::client::{Client, ClientError};
-use crate::output::{Names, Style, duration, fit, when};
+use crate::output::{Names, Style, call_kind, duration, fit, sms_country, when};
 
 /// Use your Android phone's SMS, calls, contacts and SIM from this PC (needs adbcalld).
 #[derive(Debug, Parser)]
@@ -56,6 +56,8 @@ enum Cmd {
     Contacts(ContactsCmd),
     /// Print new SMS, calls and phones as they happen.
     Watch,
+    /// Full-screen view: conversations, call log and contacts, updated live.
+    Tui,
     /// Print a shell completion script, e.g. `adbcall completions zsh`.
     Completions {
         /// Shell.
@@ -202,6 +204,20 @@ pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) 
         );
         return 1;
     };
+    if let Cmd::Tui = cli.cmd {
+        let result = if term.interactive {
+            crate::tui::run(socket, cli.device.clone()).await
+        } else {
+            Err("tui needs a terminal".into())
+        };
+        return match result {
+            Ok(()) => 0,
+            Err(msg) => {
+                let _ = writeln!(term.err, "adbcall: {msg}");
+                1
+            }
+        };
+    }
     let result = match Client::connect(&socket).await {
         Ok(client) => {
             Ctx {
@@ -233,7 +249,7 @@ struct Ctx<'c> {
     style: Style,
 }
 
-fn rpc(e: ClientError) -> String {
+pub(crate) fn rpc(e: ClientError) -> String {
     match e {
         ClientError::Rpc(r) => match r.data {
             Some(d) => format!("{} ({d})", r.message),
@@ -276,13 +292,7 @@ impl Ctx<'_> {
     async fn names(&mut self) -> Result<Names, String> {
         let contacts: Vec<Contact> = self.get(m::CONTACTS_LIST, self.target()).await?;
         let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, self.target()).await?;
-        let country = sims
-            .iter()
-            .find(|s| s.default_sms)
-            .or(sims.first())
-            .map(|s| s.country.clone())
-            .filter(|c| !c.is_empty());
-        Ok(Names::new(&contacts, country))
+        Ok(Names::new(&contacts, sms_country(&sims)))
     }
 
     async fn run(mut self, term: &mut Term<'_>) -> Res {
@@ -357,7 +367,7 @@ impl Ctx<'_> {
             Cmd::Calls(c) => self.calls(c, term).await?,
             Cmd::Contacts(c) => self.contacts(c, term).await?,
             Cmd::Watch => self.watch(term).await?,
-            Cmd::Completions { .. } => unreachable!("handled before connecting"),
+            Cmd::Completions { .. } | Cmd::Tui => unreachable!("handled before connecting"),
         }
         Ok(())
     }
@@ -477,16 +487,7 @@ impl Ctx<'_> {
                 if !self.json(term, &list) {
                     let names = self.names().await?;
                     for call in list.iter().rev() {
-                        let kind = match call.kind {
-                            CallKind::Incoming => "in",
-                            CallKind::Outgoing => "out",
-                            CallKind::Missed => "missed",
-                            CallKind::Rejected => "rejected",
-                            CallKind::Blocked => "blocked",
-                            CallKind::Voicemail => "voicemail",
-                            CallKind::AnsweredExternally => "elsewhere",
-                            CallKind::Other(_) => "?",
-                        };
+                        let kind = call_kind(&call.kind);
                         let _ = writeln!(
                             term.out,
                             "{}  {}  {:>6}  {}",
@@ -792,7 +793,7 @@ fn looks_like_number(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_digit() || " +-*#".contains(c))
 }
 
-fn source_name(s: &ContactSource) -> String {
+pub(crate) fn source_name(s: &ContactSource) -> String {
     match s {
         ContactSource::Sim { .. } => "SIM".into(),
         ContactSource::Phone { .. } => "phone".into(),

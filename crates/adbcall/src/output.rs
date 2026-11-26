@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
-use adbcall_core::Number;
+use adbcall_core::calls::CallKind;
 use adbcall_core::contacts::Contact;
+use adbcall_core::{Number, SimSlot};
 
 /// Text styling; a no-op when color is off.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +59,31 @@ pub fn duration(secs: u64) -> String {
 pub fn fit(s: &str, width: usize) -> String {
     let cut: String = s.chars().take(width).collect();
     format!("{cut:<width$}")
+}
+
+/// Short word for a call log entry.
+#[must_use]
+pub fn call_kind(kind: &CallKind) -> &'static str {
+    match kind {
+        CallKind::Incoming => "in",
+        CallKind::Outgoing => "out",
+        CallKind::Missed => "missed",
+        CallKind::Rejected => "rejected",
+        CallKind::Blocked => "blocked",
+        CallKind::Voicemail => "voicemail",
+        CallKind::AnsweredExternally => "elsewhere",
+        CallKind::Other(_) => "?",
+    }
+}
+
+/// The country to read local numbers in: the SMS SIM's, else the first SIM's.
+#[must_use]
+pub fn sms_country(sims: &[SimSlot]) -> Option<String> {
+    sims.iter()
+        .find(|s| s.default_sms)
+        .or(sims.first())
+        .map(|s| s.country.clone())
+        .filter(|c| !c.is_empty())
 }
 
 /// Contact names by normalized number, so `0913...` and `+98913...` show the same name.

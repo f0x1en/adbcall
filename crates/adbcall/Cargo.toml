@@ -20,7 +20,8 @@ jiff = "1.0.3"
 serde = "1.0.229"
 serde_json = "1.0.154"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt", "net", "io-util", "macros"] }
+ratatui = "0.30.2"
+tokio = { version = "1.54.1", features = ["rt", "net", "io-util", "macros", "sync"] }
 
 [dev-dependencies]
 adbcall-adb = { path = "../adbcall-adb" }

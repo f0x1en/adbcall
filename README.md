@@ -3,7 +3,8 @@
 Use your Android phone's SMS, calls, contacts and SIM from your Linux PC, over adb.
 No app on the phone, no root.
 
-Work in progress: the phone layer and the daemon work; the CLI and terminal UI come next.
+Work in progress: the phone layer, the daemon, the CLI and the terminal UI work;
+notification mirroring, Wi-Fi and Bluetooth call audio come next.
 
 ## What works
 
@@ -21,7 +22,7 @@ from AOSP sources; only Android 13 is verified on a real phone.
 ## How it works
 
 ```
-adbcall (CLI/TUI, next)  ──JSON-RPC over a Unix socket──>  adbcalld
+adbcall (CLI and TUI)    ──JSON-RPC over a Unix socket──>  adbcalld
                                                               │
                                      adbcall-core: SMS, calls, contacts, SIM
                                                               │
@@ -58,6 +59,22 @@ echo '{"jsonrpc":"2.0","id":1,"method":"sims.list"}' | socat - UNIX-CONNECT:$XDG
 
 Methods and events are listed in [`crates/adbcall-proto/src/methods.rs`](crates/adbcall-proto/src/methods.rs)
 and [`events.rs`](crates/adbcall-proto/src/events.rs).
+
+## Terminal UI
+
+`adbcall tui` opens a full-screen view: conversations, call log and contacts in tabs. New
+SMS and ringing calls show up live.
+
+| Key | Action |
+|---|---|
+| `1` `2` `3`, `Tab` | Messages, Calls, Contacts |
+| `j` `k`, arrows | move |
+| `m`, `Enter` | write an SMS to the selected person (`Enter` sends, `Esc` cancels) |
+| `c` | call the selected person |
+| `a` / `e` | answer / end a call |
+| `/` | filter contacts |
+| `r` | reload |
+| `q`, `Ctrl+C` | quit |
 
 ## Tests
 
