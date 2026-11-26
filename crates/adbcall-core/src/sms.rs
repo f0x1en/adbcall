@@ -308,9 +308,25 @@ impl<S: Shell> Phone<S> {
         }
     }
 
-    async fn newest_sms_id(&self) -> Result<i64> {
+    /// Id of the newest SMS row (0 if there is none). One cheap query; use it to poll for news.
+    ///
+    /// # Errors
+    /// As [`Phone::sms`].
+    pub async fn newest_sms_id(&self) -> Result<i64> {
         let q = Query::new("content://sms", &[]).sort("_id DESC LIMIT 1");
         Ok(fetch(self.shell(), &q).await?.first().map_or(0, |r| r.id))
+    }
+
+    /// Received messages with a row id above `id`, oldest first.
+    ///
+    /// # Errors
+    /// As [`Phone::sms`].
+    pub async fn sms_received_after(&self, id: i64) -> Result<Vec<Sms>> {
+        let q = Query::new("content://sms", &COLUMNS)
+            .filter(&format!("_id>{id} AND type IN (1)"))
+            .sort("_id ASC")
+            .check_length();
+        fetch(self.shell(), &q).await?.iter().map(to_sms).collect()
     }
 }
 

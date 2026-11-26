@@ -85,24 +85,30 @@ struct Daemon {
     devices: mpsc::Sender<Vec<Device>>,
     stop: Option<oneshot::Sender<()>>,
     done: tokio::task::JoinHandle<std::io::Result<()>>,
+    phones: HashMap<String, Arc<FakePhone>>,
     _dir: tempfile::TempDir,
 }
 
 async fn daemon(serials: &[&str]) -> Daemon {
+    daemon_polling(serials, None).await
+}
+
+async fn daemon_polling(serials: &[&str], poll: Option<Duration>) -> Daemon {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("adbcall.sock");
     let (devices, rx) = mpsc::channel(8);
+    let phones: HashMap<String, Arc<FakePhone>> = serials
+        .iter()
+        .map(|s| ((*s).to_owned(), Arc::new(FakePhone::new(inbox()))))
+        .collect();
     let backend = Arc::new(FakeBackend {
-        phones: serials
-            .iter()
-            .map(|s| ((*s).to_owned(), Arc::new(FakePhone::new(inbox()))))
-            .collect(),
+        phones: phones.clone(),
         lists: Mutex::new(Some(rx)),
     });
     let (stop, stopped) = oneshot::channel();
     let path = socket.clone();
     let done = tokio::spawn(async move {
-        adbcalld::server::serve(backend, &path, Arc::new(|_, _| Vec::new()), async {
+        adbcalld::server::serve(backend, &path, poll, async {
             let _ = stopped.await;
         })
         .await
@@ -118,6 +124,7 @@ async fn daemon(serials: &[&str]) -> Daemon {
         devices,
         stop: Some(stop),
         done,
+        phones,
         _dir: dir,
     }
 }
@@ -389,8 +396,7 @@ async fn the_socket_is_private_unique_and_cleaned_up() {
         phones: HashMap::new(),
         lists: Mutex::new(Some(mpsc::channel(1).1)),
     });
-    let second =
-        adbcalld::server::serve(backend, &d.socket, Arc::new(|_, _| Vec::new()), async {}).await;
+    let second = adbcalld::server::serve(backend, &d.socket, None, async {}).await;
     assert_eq!(second.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
     let socket = d.socket.clone();
     d.stop().await.unwrap();
@@ -410,7 +416,7 @@ async fn a_stale_socket_file_is_replaced() {
     let (stop, stopped) = oneshot::channel::<()>();
     let path = socket.clone();
     let task = tokio::spawn(async move {
-        adbcalld::server::serve(backend, &path, Arc::new(|_, _| Vec::new()), async {
+        adbcalld::server::serve(backend, &path, None, async {
             let _ = stopped.await;
         })
         .await
@@ -419,4 +425,79 @@ async fn a_stale_socket_file_is_replaced() {
     assert!(UnixStream::connect(&socket).await.is_ok());
     stop.send(()).unwrap();
     task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn new_sms_and_call_changes_become_events() {
+    let d = daemon_polling(&["FAKE0001"], Some(Duration::from_millis(20))).await;
+    let phone = d.phones["FAKE0001"].clone();
+    let mut c = Client::connect(&d.socket).await;
+    c.call("events.subscribe", Value::Null).await;
+    d.devices
+        .send(vec![device("FAKE0001", DeviceState::Device)])
+        .await
+        .unwrap();
+    assert!(matches!(c.event().await, Event::DeviceAdded { .. }));
+    tokio::time::sleep(Duration::from_millis(100)).await; // first poll sets the starting point
+
+    let mut sms = inbox().remove(0);
+    (sms.id, sms.body, sms.date) = (2, "new one".into(), sms.date + 5);
+    phone.sms.lock().unwrap().push(sms);
+    match c.event().await {
+        Event::SmsReceived { serial, sms } => {
+            assert_eq!(
+                (serial.as_str(), sms.id, sms.body.as_str()),
+                ("FAKE0001", 2, "new one")
+            );
+        }
+        other => panic!("expected sms.received, got {other:?}"),
+    }
+
+    phone.call_state.lock().unwrap()[0] = 1;
+    *phone.ringing_number.lock().unwrap() = "+15550100".into();
+    assert_eq!(
+        c.event().await,
+        Event::CallStateChanged {
+            serial: "FAKE0001".into(),
+            slot: 0,
+            state: adbcall_core::calls::CallState::Ringing {
+                number: Some("+15550100".into())
+            },
+        }
+    );
+    phone.call_state.lock().unwrap()[0] = 0;
+    assert!(matches!(
+        c.event().await,
+        Event::CallStateChanged {
+            slot: 0,
+            state: adbcall_core::calls::CallState::Idle,
+            ..
+        }
+    ));
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn old_messages_are_not_announced() {
+    let d = daemon_polling(&["FAKE0001"], Some(Duration::from_millis(20))).await;
+    let mut c = Client::connect(&d.socket).await;
+    c.call("events.subscribe", Value::Null).await;
+    d.devices
+        .send(vec![device("FAKE0001", DeviceState::Device)])
+        .await
+        .unwrap();
+    assert!(matches!(c.event().await, Event::DeviceAdded { .. }));
+    tokio::time::sleep(Duration::from_millis(200)).await; // about ten polls
+    assert!(
+        c.call("devices.list", Value::Null)
+            .await
+            .into_result()
+            .is_ok()
+    );
+    assert_eq!(
+        c.events,
+        Vec::new(),
+        "no sms.received or call.state for old state"
+    );
+    d.stop().await.unwrap();
 }

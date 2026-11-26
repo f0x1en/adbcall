@@ -1,0 +1,81 @@
+//! Event pollers: adb has no push channel for SMS or calls without an app on the phone, so
+//! each ready phone gets one task that polls two cheap things: the newest SMS row id and the
+//! call state per SIM slot. Full messages are fetched only when the id moved.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use adbcall_core::calls::CallState;
+use adbcall_core::{Phone, Shell};
+use adbcall_proto::events::Event;
+use tokio::sync::broadcast;
+
+use crate::devices::Watch;
+
+/// A [`Watch`] that polls every `every` and sends what changed on `events`.
+#[must_use]
+pub fn pollers<S>(events: broadcast::Sender<Event>, every: Duration) -> Watch<S>
+where
+    S: Shell + Send + Sync + 'static,
+{
+    Arc::new(move |serial: String, phone: Arc<Phone<S>>| {
+        let task = tokio::spawn(poll(serial, phone, events.clone(), every));
+        vec![task.abort_handle()]
+    })
+}
+
+async fn poll<S: Shell + Send + Sync + 'static>(
+    serial: String,
+    phone: Arc<Phone<S>>,
+    events: broadcast::Sender<Event>,
+    every: Duration,
+) {
+    // the first look only sets the starting point: old messages and calls are not news
+    let mut last_id: Option<i64> = None;
+    let mut last_states: Option<Vec<CallState>> = None;
+    let mut ticker = tokio::time::interval(every);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        match phone.newest_sms_id().await {
+            Ok(newest) => {
+                if let Some(seen) = last_id.filter(|seen| newest > *seen) {
+                    match phone.sms_received_after(seen).await {
+                        Ok(new) => {
+                            for sms in new {
+                                let _ = events.send(Event::SmsReceived {
+                                    serial: serial.clone(),
+                                    sms,
+                                });
+                            }
+                        }
+                        // keep the old mark so the next tick tries again
+                        Err(e) => {
+                            tracing::debug!(serial, error = %e, "fetching new SMS failed");
+                            continue;
+                        }
+                    }
+                }
+                last_id = Some(newest);
+            }
+            Err(e) => tracing::debug!(serial, error = %e, "SMS poll failed"),
+        }
+        match phone.call_states().await {
+            Ok(states) => {
+                if let Some(old) = &last_states {
+                    for (slot, state) in states.iter().enumerate() {
+                        if old.get(slot) != Some(state) {
+                            let _ = events.send(Event::CallStateChanged {
+                                serial: serial.clone(),
+                                slot: u32::try_from(slot).unwrap_or(u32::MAX),
+                                state: state.clone(),
+                            });
+                        }
+                    }
+                }
+                last_states = Some(states);
+            }
+            Err(e) => tracing::debug!(serial, error = %e, "call state poll failed"),
+        }
+    }
+}

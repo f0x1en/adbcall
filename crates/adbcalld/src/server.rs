@@ -5,6 +5,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use adbcall_proto::codec::{self, CodecError};
 use adbcall_proto::events::Event;
@@ -18,19 +19,25 @@ use tokio::sync::{broadcast, mpsc};
 use crate::backend::Backend;
 use crate::devices::{Devices, Watch};
 use crate::dispatch;
+use crate::watch::pollers;
 
 /// Run the daemon on `socket` until `shutdown` completes, then remove the socket file.
+/// With `poll`, each ready phone is polled at that interval for new SMS and call changes.
 ///
 /// # Errors
 /// If another daemon already listens on `socket`, or the socket cannot be created.
 pub async fn serve<B: Backend>(
     backend: Arc<B>,
     socket: &Path,
-    watch: Watch<B::Shell>,
+    poll: Option<Duration>,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let listener = bind(socket).await?;
     let (events, _) = broadcast::channel(256);
+    let watch: Watch<B::Shell> = match poll {
+        Some(every) => pollers(events.clone(), every),
+        None => Arc::new(|_, _| Vec::new()),
+    };
     let devices = Arc::new(Devices::new(events.clone(), watch));
 
     let (tx, mut rx) = mpsc::channel(16);

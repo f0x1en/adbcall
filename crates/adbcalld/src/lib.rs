@@ -5,3 +5,4 @@ pub mod backend;
 pub mod devices;
 pub mod dispatch;
 pub mod server;
+pub mod watch;

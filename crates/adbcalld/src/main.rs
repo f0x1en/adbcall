@@ -64,8 +64,14 @@ async fn main() -> ExitCode {
             _ = term.recv() => {}
         }
     };
-    let watch = Arc::new(|_serial: String, _phone| Vec::new()); // event pollers: next step
-    match adbcalld::server::serve(backend, &socket, watch, shutdown).await {
+    match adbcalld::server::serve(
+        backend,
+        &socket,
+        Some(std::time::Duration::from_secs(2)),
+        shutdown,
+    )
+    .await
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("adbcalld: {e}");

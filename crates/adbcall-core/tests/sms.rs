@@ -164,3 +164,26 @@ async fn a_refusal_from_isms_is_an_error_with_the_reply() {
         other => panic!("expected Rejected, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn polls_for_new_incoming_messages() {
+    let phone = Phone::connect(FakePhone::new(inbox())).await.unwrap();
+    assert_eq!(phone.newest_sms_id().await.unwrap(), 3);
+    assert_eq!(phone.sms_received_after(3).await.unwrap(), Vec::new());
+    let mut new = row(4, 12, "+15550199", 1, "fresh");
+    new.date += 1;
+    phone.shell().sms.lock().unwrap().push(new);
+    phone
+        .shell()
+        .sms
+        .lock()
+        .unwrap()
+        .push(row(5, 12, "+15550199", 2, "my reply"));
+    let got = phone.sms_received_after(3).await.unwrap();
+    assert_eq!(
+        got.iter().map(|m| m.id).collect::<Vec<_>>(),
+        [4],
+        "only received ones"
+    );
+    assert_eq!(phone.newest_sms_id().await.unwrap(), 5);
+}
