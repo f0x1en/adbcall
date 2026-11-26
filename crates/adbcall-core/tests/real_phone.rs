@@ -51,3 +51,19 @@ async fn call_log_without_length_check() {
     );
     println!("call rows: {}", rows.len());
 }
+
+#[tokio::test]
+#[ignore = "needs a real phone"]
+async fn device_facts_and_sims() {
+    let phone = adbcall_core::Phone::connect(phone().await).await.unwrap();
+    assert!(phone.info().sdk >= 24);
+    let sims = phone.sims().await.unwrap();
+    assert!(sims.iter().any(|s| s.default_sms));
+    assert!(phone.country().await.unwrap().is_some());
+    println!(
+        "android {} (sdk {}), {} sims",
+        phone.info().release,
+        phone.info().sdk,
+        sims.len()
+    );
+}

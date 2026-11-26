@@ -14,6 +14,17 @@ pub enum Error {
         message: String,
     },
 
+    /// A shell command on the phone exited with an error.
+    #[error("`{command}` failed with exit code {exit_code}: {stderr}")]
+    Command {
+        /// The command line.
+        command: String,
+        /// Its exit code.
+        exit_code: u8,
+        /// Its stderr, trimmed.
+        stderr: String,
+    },
+
     /// The phone's output did not have the expected shape.
     #[error("cannot parse phone output: {0}")]
     Parse(String),
