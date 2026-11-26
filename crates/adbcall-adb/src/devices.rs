@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn empty_reply_means_no_devices_and_unknown_states_are_kept() {
-        assert!(parse_devices("").unwrap().is_empty());
+        assert_eq!(parse_devices("").unwrap(), Vec::new());
         let devs = parse_devices("FAKE0005 rescue transport_id:4\n").unwrap();
         assert_eq!(devs[0].state, DeviceState::Other("rescue".into()));
     }

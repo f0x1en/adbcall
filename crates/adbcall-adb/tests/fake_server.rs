@@ -149,7 +149,7 @@ async fn unknown_serial_is_a_server_error_with_adbs_message() {
 async fn tracks_unplug_and_replug() {
     let mut tracker = fake_adb().await.track_devices().await.unwrap();
     assert_eq!(tracker.next().await.unwrap()[0].state, DeviceState::Device);
-    assert!(tracker.next().await.unwrap().is_empty());
+    assert_eq!(tracker.next().await.unwrap(), Vec::new());
     let back = tracker.next().await.unwrap();
     assert_eq!(back[0].state, DeviceState::Unauthorized);
     assert_eq!(back[0].transport_id, Some(8));
