@@ -64,6 +64,8 @@ pub struct FakePhone {
     pub dialed: Mutex<Vec<(String, Option<String>)>>,
     /// A dialed call goes off-hook at once.
     pub connects: bool,
+    /// SIM contacts: (`adn_index`, name, number).
+    pub sim_contacts: Mutex<Vec<(u32, String, String)>>,
 }
 
 pub const OK_PARCEL: &str = "Result: Parcel(00000000    '....')\n";
@@ -84,6 +86,7 @@ impl FakePhone {
             ringing_number: Mutex::new(String::new()),
             dialed: Mutex::new(Vec::new()),
             connects: true,
+            sim_contacts: Mutex::new(Vec::new()),
         }
     }
 
@@ -232,6 +235,20 @@ impl FakePhone {
                 .position(|w| w == flag)
                 .map(|i| words[i + 1].clone())
         };
+        if arg("--uri").as_deref() == Some("content://icc/adn") {
+            let mut text = String::new();
+            for (i, (index, name, number)) in self.sim_contacts.lock().unwrap().iter().enumerate() {
+                writeln!(text, "Row: {i} name={name}, number={number}, emails=,, anrs=::::, _id={i}, anr_number=NULL, anrA_number=NULL, anrB_number=NULL, anrC_number=NULL, adn_index={index}").unwrap();
+            }
+            return out(if text.is_empty() {
+                "No result found.\n"
+            } else {
+                &text
+            });
+        }
+        if arg("--uri").as_deref() == Some("content://com.android.contacts/data/phones") {
+            return out("No result found.\n");
+        }
         if arg("--uri").as_deref() == Some("content://call_log/calls") {
             return self.call_log(
                 &arg("--projection").unwrap(),

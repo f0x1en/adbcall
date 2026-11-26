@@ -102,8 +102,12 @@ pub struct Response {
     pub jsonrpc: String,
     /// The request's id; `null` if the request could not be read.
     pub id: Option<Id>,
-    /// Present on success.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Present on success; `Some(Value::Null)` for methods that return nothing.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub result: Option<Value>,
     /// Present on failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +151,12 @@ impl Response {
             )),
         }
     }
+}
+
+/// A member that is present is `Some`, even when it is `null` (plain `Option` would read a
+/// present `null` as absent, losing successful results of methods that return nothing).
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 /// A message without id, sent by the daemon for events.
@@ -216,6 +226,15 @@ mod tests {
             json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"bad json"}})
         );
         assert_eq!(err.into_result().unwrap_err().code, code::PARSE_ERROR);
+    }
+
+    #[test]
+    fn a_null_result_is_a_success_not_a_missing_member() {
+        let r: Response =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"result":null}"#).unwrap();
+        assert_eq!(r.into_result().unwrap(), Value::Null);
+        let r: Response = serde_json::from_str(r#"{"jsonrpc":"2.0","id":1}"#).unwrap();
+        assert!(r.into_result().is_err());
     }
 
     #[test]

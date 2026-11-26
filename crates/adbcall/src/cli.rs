@@ -1,0 +1,839 @@
+//! Command line: `adbcall <noun> <verb>`. Every command prints plain aligned text, or the
+//! daemon's JSON with `--json`.
+
+use std::ffi::OsString;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+use adbcall_core::calls::{Call, CallKind, CallState};
+use adbcall_core::contacts::{Contact, ContactSource, Store};
+use adbcall_core::sms::{SendReport, SendStatus, Sms, SmsKind};
+use adbcall_core::{DeviceInfo, Number, SimSlot};
+use adbcall_proto::events::Event;
+use adbcall_proto::methods::{self as m, DeviceSummary};
+use clap::{CommandFactory, Parser, Subcommand};
+use serde_json::{Value, json};
+
+use crate::client::{Client, ClientError};
+use crate::output::{Names, Style, duration, fit, when};
+
+/// Use your Android phone's SMS, calls, contacts and SIM from this PC (needs adbcalld).
+#[derive(Debug, Parser)]
+#[command(name = "adbcall", version)]
+pub struct Cli {
+    /// Phone to use (adb serial), when several are connected.
+    #[arg(short, long, global = true)]
+    device: Option<String>,
+    /// Print the daemon's JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Do not ask for confirmation.
+    #[arg(short, long, global = true)]
+    yes: bool,
+    /// Daemon socket path [default: adbcall.sock in the XDG runtime directory].
+    #[arg(long, global = true, env = "ADBCALL_SOCKET")]
+    socket: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Debug, Subcommand)]
+enum Cmd {
+    /// Phones known to adb.
+    Devices,
+    /// Android version and maker.
+    Info,
+    /// SIM cards: carrier, state, network, signal, defaults.
+    Sims,
+    /// Read and send SMS.
+    #[command(subcommand)]
+    Sms(SmsCmd),
+    /// Call log, dial, answer, hang up.
+    #[command(subcommand)]
+    Calls(CallsCmd),
+    /// Contacts on the SIM and the phone.
+    #[command(subcommand)]
+    Contacts(ContactsCmd),
+    /// Print new SMS, calls and phones as they happen.
+    Watch,
+    /// Print a shell completion script, e.g. `adbcall completions zsh`.
+    Completions {
+        /// Shell.
+        shell: clap_complete::Shell,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SmsCmd {
+    /// Newest messages, newest last.
+    List {
+        /// How many.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// The conversation with a contact or number.
+    Thread {
+        /// Name (part of it) or number.
+        who: String,
+        /// How many messages.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Send an SMS; long texts go as one multipart message.
+    Send {
+        /// Name (part of it) or number.
+        who: String,
+        /// The text (several words are joined with spaces).
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// SIM slot (1 or 2) [default: the phone's SMS SIM].
+        #[arg(long)]
+        sim: Option<u32>,
+        /// Seconds to wait for sent/failed.
+        #[arg(long, default_value_t = 30)]
+        wait: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CallsCmd {
+    /// Call log, newest last.
+    List {
+        /// How many.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Call state of each SIM.
+    State,
+    /// Call a contact or number.
+    Dial {
+        /// Name (part of it) or number.
+        who: String,
+        /// SIM slot (1 or 2) [default: the phone's calling SIM].
+        #[arg(long)]
+        sim: Option<u32>,
+    },
+    /// Answer the ringing call.
+    Answer,
+    /// End the call.
+    Hangup,
+}
+
+#[derive(Debug, Subcommand)]
+enum ContactsCmd {
+    /// All contacts, optionally only names containing TEXT.
+    List {
+        /// Part of a name.
+        filter: Option<String>,
+    },
+    /// Add a contact (to the SIM unless --phone).
+    Add {
+        /// Store in phone storage instead of the SIM.
+        #[arg(long)]
+        phone: bool,
+        /// Name.
+        name: String,
+        /// Number.
+        number: String,
+    },
+    /// Change a contact's name and number.
+    Edit {
+        /// Name (part of it) or number of the contact to change.
+        who: String,
+        /// New name.
+        name: String,
+        /// New number.
+        number: String,
+    },
+    /// Delete a contact.
+    Delete {
+        /// Name (part of it) or number.
+        who: String,
+    },
+}
+
+/// Where output goes and whether a person is there to answer questions.
+pub struct Term<'a> {
+    /// Normal output.
+    pub out: &'a mut dyn Write,
+    /// Errors.
+    pub err: &'a mut dyn Write,
+    /// Answers to questions.
+    pub input: &'a mut dyn BufRead,
+    /// stdin and stdout are terminals.
+    pub interactive: bool,
+    /// Use bold/dim.
+    pub color: bool,
+}
+
+impl std::fmt::Debug for Term<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Term")
+            .field("interactive", &self.interactive)
+            .field("color", &self.color)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Run `adbcall` with `args`; returns the exit code (0 ok, 1 failed, 2 bad usage).
+pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) -> i32 {
+    let cli = match Cli::try_parse_from(args) {
+        Ok(c) => c,
+        Err(e) => {
+            let code = if e.use_stderr() { 2 } else { 0 }; // --help and --version are not errors
+            let _ = if e.use_stderr() {
+                write!(term.err, "{}", e.render())
+            } else {
+                write!(term.out, "{}", e.render())
+            };
+            return code;
+        }
+    };
+    if let Cmd::Completions { shell } = cli.cmd {
+        clap_complete::generate(shell, &mut Cli::command(), "adbcall", &mut term.out);
+        return 0;
+    }
+    let Some(socket) = cli.socket.clone().or_else(|| {
+        std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("adbcall.sock"))
+    }) else {
+        let _ = writeln!(
+            term.err,
+            "adbcall: XDG_RUNTIME_DIR is not set; pass --socket"
+        );
+        return 1;
+    };
+    let result = match Client::connect(&socket).await {
+        Ok(client) => {
+            Ctx {
+                cli: &cli,
+                client,
+                style: Style {
+                    color: term.color && !cli.json,
+                },
+            }
+            .run(term)
+            .await
+        }
+        Err(e) => Err(e.to_string()),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(msg) => {
+            let _ = writeln!(term.err, "adbcall: {msg}");
+            1
+        }
+    }
+}
+
+type Res = Result<(), String>;
+
+struct Ctx<'c> {
+    cli: &'c Cli,
+    client: Client,
+    style: Style,
+}
+
+fn rpc(e: ClientError) -> String {
+    match e {
+        ClientError::Rpc(r) => match r.data {
+            Some(d) => format!("{} ({d})", r.message),
+            None => r.message,
+        },
+        other => other.to_string(),
+    }
+}
+
+impl Ctx<'_> {
+    fn target(&self) -> Value {
+        json!({ "device": self.cli.device })
+    }
+
+    fn with_device(&self, mut params: Value) -> Value {
+        params["device"] = json!(self.cli.device);
+        params
+    }
+
+    async fn get<T: serde::de::DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, String> {
+        self.client.call(method, params).await.map_err(rpc)
+    }
+
+    /// Print `value` as JSON when asked to; returns whether it did.
+    fn json(&self, term: &mut Term<'_>, value: &impl serde::Serialize) -> bool {
+        if self.cli.json {
+            let _ = writeln!(
+                term.out,
+                "{}",
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            );
+        }
+        self.cli.json
+    }
+
+    async fn names(&mut self) -> Result<Names, String> {
+        let contacts: Vec<Contact> = self.get(m::CONTACTS_LIST, self.target()).await?;
+        let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, self.target()).await?;
+        let country = sims
+            .iter()
+            .find(|s| s.default_sms)
+            .or(sims.first())
+            .map(|s| s.country.clone())
+            .filter(|c| !c.is_empty());
+        Ok(Names::new(&contacts, country))
+    }
+
+    async fn run(mut self, term: &mut Term<'_>) -> Res {
+        let target = self.target();
+        match &self.cli.cmd {
+            Cmd::Devices => {
+                let list: Vec<DeviceSummary> = self.get(m::DEVICES_LIST, Value::Null).await?;
+                if !self.json(term, &list) {
+                    if list.is_empty() {
+                        let _ = writeln!(
+                            term.out,
+                            "no phones (is USB debugging on and the cable plugged in?)"
+                        );
+                    }
+                    for d in &list {
+                        let _ = writeln!(
+                            term.out,
+                            "{}  {}  {}",
+                            fit(&d.serial, 20),
+                            fit(&d.state, 13),
+                            d.model.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+            }
+            Cmd::Info => {
+                let i: DeviceInfo = self.get(m::PHONE_INFO, target).await?;
+                if !self.json(term, &i) {
+                    let _ = writeln!(
+                        term.out,
+                        "{} {}, Android {} (SDK {})",
+                        i.manufacturer, i.model, i.release, i.sdk
+                    );
+                }
+            }
+            Cmd::Sims => {
+                let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, target).await?;
+                if !self.json(term, &sims) {
+                    for s in &sims {
+                        let mut roles = Vec::new();
+                        if s.default_sms {
+                            roles.push("sms");
+                        }
+                        if s.default_voice {
+                            roles.push("calls");
+                        }
+                        if s.default_data {
+                            roles.push("data");
+                        }
+                        let signal = s.dbm.map_or_else(|| "?".into(), |d| format!("{d} dBm"));
+                        let _ = writeln!(
+                            term.out,
+                            "SIM {}  {}  {}  {}  {}  {}",
+                            s.slot + 1,
+                            self.style.bold(&fit(&s.carrier, 12)),
+                            fit(&s.state, 7),
+                            fit(&s.network, 5),
+                            fit(&signal, 8),
+                            self.style.dim(&format!(
+                                "default: {}",
+                                if roles.is_empty() {
+                                    "-".into()
+                                } else {
+                                    roles.join(", ")
+                                }
+                            ))
+                        );
+                    }
+                }
+            }
+            Cmd::Sms(c) => self.sms(c, term).await?,
+            Cmd::Calls(c) => self.calls(c, term).await?,
+            Cmd::Contacts(c) => self.contacts(c, term).await?,
+            Cmd::Watch => self.watch(term).await?,
+            Cmd::Completions { .. } => unreachable!("handled before connecting"),
+        }
+        Ok(())
+    }
+
+    fn print_sms(&self, term: &mut Term<'_>, names: &Names, list: &[Sms]) {
+        let width = list
+            .iter()
+            .map(|m| names.of(&m.address).chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(20);
+        for msg in list.iter().rev() {
+            let arrow = match msg.kind {
+                SmsKind::Inbox => "<",
+                SmsKind::Failed => "!",
+                _ => ">",
+            };
+            let mut lines = msg.body.lines();
+            let first = lines.next().unwrap_or("");
+            let _ = writeln!(
+                term.out,
+                "{} {} {}  {first}",
+                self.style.dim(&when(msg.date)),
+                arrow,
+                self.style.bold(&fit(&names.of(&msg.address), width))
+            );
+            for more in lines {
+                let _ = writeln!(term.out, "{}{more}", " ".repeat(15 + width + 2));
+            }
+        }
+    }
+
+    async fn sms(&mut self, c: &SmsCmd, term: &mut Term<'_>) -> Res {
+        match c {
+            SmsCmd::List { limit } => {
+                let list: Vec<Sms> = self
+                    .get(m::SMS_LIST, self.with_device(json!({"limit": limit})))
+                    .await?;
+                if !self.json(term, &list) {
+                    let names = self.names().await?;
+                    self.print_sms(term, &names, &list);
+                }
+            }
+            SmsCmd::Thread { who, limit } => {
+                let (name, number) = self.resolve_number(who, term).await?;
+                let names = self.names().await?;
+                let recent: Vec<Sms> = self
+                    .get(m::SMS_LIST, self.with_device(json!({"limit": 1000})))
+                    .await?;
+                let target = Number::parse(&number, names.country());
+                let Some(thread_id) = recent
+                    .iter()
+                    .find(|m| Number::parse(&m.address, names.country()) == target)
+                    .map(|m| m.thread_id)
+                else {
+                    return Err(format!("no messages with {name} in the last 1000"));
+                };
+                let list: Vec<Sms> = self
+                    .get(
+                        m::SMS_THREAD,
+                        self.with_device(json!({"thread_id": thread_id, "limit": limit})),
+                    )
+                    .await?;
+                if !self.json(term, &list) {
+                    self.print_sms(term, &names, &list);
+                }
+            }
+            SmsCmd::Send {
+                who,
+                text,
+                sim,
+                wait,
+            } => {
+                let (name, number) = self.resolve_number(who, term).await?;
+                let text = text.join(" ");
+                let slot = slot_index(*sim)?;
+                let report: SendReport = self
+                    .get(
+                        m::SMS_SEND,
+                        self.with_device(
+                            json!({"to": number, "text": text, "slot": slot, "wait_secs": wait}),
+                        ),
+                    )
+                    .await?;
+                if !self.json(term, &report) {
+                    let parts = if report.parts == 1 {
+                        String::new()
+                    } else {
+                        format!(" in {} parts", report.parts)
+                    };
+                    let line = match report.status {
+                        SendStatus::Sent => format!("sent to {name} ({number}){parts}"),
+                        SendStatus::Pending => format!(
+                            "queued for {name} ({number}){parts}; not confirmed after {wait} s"
+                        ),
+                        SendStatus::Failed { error_code } => {
+                            return Err(format!(
+                                "sending to {name} ({number}) failed{}",
+                                error_code.map_or(String::new(), |c| format!(" (radio error {c})"))
+                            ));
+                        }
+                    };
+                    let _ = writeln!(term.out, "{line}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn calls(&mut self, c: &CallsCmd, term: &mut Term<'_>) -> Res {
+        let target = self.target();
+        match c {
+            CallsCmd::List { limit } => {
+                let list: Vec<Call> = self
+                    .get(m::CALLS_LIST, self.with_device(json!({"limit": limit})))
+                    .await?;
+                if !self.json(term, &list) {
+                    let names = self.names().await?;
+                    for call in list.iter().rev() {
+                        let kind = match call.kind {
+                            CallKind::Incoming => "in",
+                            CallKind::Outgoing => "out",
+                            CallKind::Missed => "missed",
+                            CallKind::Rejected => "rejected",
+                            CallKind::Blocked => "blocked",
+                            CallKind::Voicemail => "voicemail",
+                            CallKind::AnsweredExternally => "elsewhere",
+                            CallKind::Other(_) => "?",
+                        };
+                        let _ = writeln!(
+                            term.out,
+                            "{}  {}  {:>6}  {}",
+                            self.style.dim(&when(call.date)),
+                            fit(kind, 9),
+                            duration(call.duration),
+                            self.style.bold(&names.of(&call.number))
+                        );
+                    }
+                }
+            }
+            CallsCmd::State => {
+                let states: Vec<CallState> = self.get(m::CALLS_STATE, target).await?;
+                if !self.json(term, &states) {
+                    for (i, s) in states.iter().enumerate() {
+                        let text = match s {
+                            CallState::Idle => "idle".into(),
+                            CallState::OffHook => "in a call".into(),
+                            CallState::Ringing { number } => {
+                                format!("ringing: {}", number.as_deref().unwrap_or("hidden number"))
+                            }
+                        };
+                        let _ = writeln!(term.out, "SIM {}  {text}", i + 1);
+                    }
+                }
+            }
+            CallsCmd::Dial { who, sim } => {
+                let (name, number) = self.resolve_number(who, term).await?;
+                let slot = slot_index(*sim)?;
+                let r: Value = self
+                    .get(
+                        m::CALLS_DIAL,
+                        self.with_device(json!({"number": number, "slot": slot})),
+                    )
+                    .await?;
+                if !self.json(term, &r) {
+                    let _ = writeln!(term.out, "calling {name} ({number})");
+                }
+            }
+            CallsCmd::Answer => {
+                let r: Value = self.get(m::CALLS_ANSWER, target).await?;
+                if !self.json(term, &r) {
+                    let _ = writeln!(term.out, "answered");
+                }
+            }
+            CallsCmd::Hangup => {
+                let ended: bool = self.get(m::CALLS_HANG_UP, target).await?;
+                if !self.json(term, &ended) {
+                    let _ = writeln!(
+                        term.out,
+                        "{}",
+                        if ended {
+                            "call ended"
+                        } else {
+                            "no call to end"
+                        }
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn contacts(&mut self, c: &ContactsCmd, term: &mut Term<'_>) -> Res {
+        match c {
+            ContactsCmd::List { filter } => {
+                let mut list: Vec<Contact> = self.get(m::CONTACTS_LIST, self.target()).await?;
+                if let Some(f) = filter {
+                    let f = f.to_lowercase();
+                    list.retain(|c| c.name.to_lowercase().contains(&f));
+                }
+                list.sort_by_key(|c| c.name.to_lowercase());
+                if !self.json(term, &list) {
+                    let width = list
+                        .iter()
+                        .map(|c| c.name.chars().count())
+                        .max()
+                        .unwrap_or(0)
+                        .min(30);
+                    for c in &list {
+                        let _ = writeln!(
+                            term.out,
+                            "{}  {}  {}",
+                            self.style.bold(&fit(&c.name, width)),
+                            fit(&c.number, 16),
+                            self.style.dim(&source_name(&c.source))
+                        );
+                    }
+                }
+            }
+            ContactsCmd::Add {
+                phone,
+                name,
+                number,
+            } => {
+                let store = if *phone { Store::Phone } else { Store::Sim };
+                let added: Contact = self
+                    .get(
+                        m::CONTACTS_ADD,
+                        self.with_device(json!({"store": store, "name": name, "number": number})),
+                    )
+                    .await?;
+                if !self.json(term, &added) {
+                    let _ = writeln!(
+                        term.out,
+                        "added {} ({}) to {}",
+                        added.name,
+                        added.number,
+                        source_name(&added.source)
+                    );
+                }
+            }
+            ContactsCmd::Edit { who, name, number } => {
+                let contact = self.resolve_contact(who, term).await?;
+                let edited: Contact = self
+                    .get(
+                        m::CONTACTS_EDIT,
+                        self.with_device(
+                            json!({"contact": contact, "name": name, "number": number}),
+                        ),
+                    )
+                    .await?;
+                if !self.json(term, &edited) {
+                    let _ = writeln!(
+                        term.out,
+                        "{} ({}) is now {} ({})",
+                        contact.name, contact.number, edited.name, edited.number
+                    );
+                }
+            }
+            ContactsCmd::Delete { who } => {
+                let contact = self.resolve_contact(who, term).await?;
+                if !self.cli.yes {
+                    if !term.interactive {
+                        return Err("deleting needs --yes when not run in a terminal".into());
+                    }
+                    let q = format!(
+                        "delete {} ({}) from {}?",
+                        contact.name,
+                        contact.number,
+                        source_name(&contact.source)
+                    );
+                    if !ask_yes(term, &q) {
+                        return Err("not deleted".into());
+                    }
+                }
+                let r: Value = self
+                    .get(
+                        m::CONTACTS_DELETE,
+                        self.with_device(json!({"contact": contact})),
+                    )
+                    .await?;
+                if !self.json(term, &r) {
+                    let _ = writeln!(term.out, "deleted {} ({})", contact.name, contact.number);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn watch(&mut self, term: &mut Term<'_>) -> Res {
+        let _: bool = self.get(m::EVENTS_SUBSCRIBE, Value::Null).await?;
+        let mut names = self.names().await.unwrap_or_default();
+        if !self.cli.json {
+            let _ = writeln!(
+                term.out,
+                "{}",
+                self.style
+                    .dim("watching for SMS, calls and phones (Ctrl+C to stop)")
+            );
+        }
+        while let Some(event) = self.client.next_event().await.map_err(rpc)? {
+            if self.json(term, &event.to_notification()) {
+                continue;
+            }
+            let now = self
+                .style
+                .dim(&when(jiff::Timestamp::now().as_millisecond()));
+            let line = match &event {
+                Event::DeviceAdded { serial, model } => format!(
+                    "phone connected: {} ({serial})",
+                    model.as_deref().unwrap_or("?")
+                ),
+                Event::DeviceRemoved { serial } => format!("phone disconnected: {serial}"),
+                Event::SmsReceived { sms, .. } => format!(
+                    "SMS from {}: {}",
+                    self.style.bold(&names.of(&sms.address)),
+                    sms.body
+                ),
+                Event::CallStateChanged { slot, state, .. } => match state {
+                    CallState::Ringing { number } => format!(
+                        "SIM {} ringing: {}",
+                        slot + 1,
+                        self.style.bold(
+                            &number
+                                .as_deref()
+                                .map_or_else(|| "hidden number".into(), |n| names.of(n))
+                        )
+                    ),
+                    CallState::OffHook => format!("SIM {} in a call", slot + 1),
+                    CallState::Idle => format!("SIM {} call ended", slot + 1),
+                },
+            };
+            let _ = writeln!(term.out, "{now} {line}");
+            if matches!(event, Event::DeviceAdded { .. }) {
+                names = self.names().await.unwrap_or_default();
+            }
+        }
+        Ok(())
+    }
+
+    /// A number as given, or the number of the contact the user means.
+    async fn resolve_number(
+        &mut self,
+        who: &str,
+        term: &mut Term<'_>,
+    ) -> Result<(String, String), String> {
+        if looks_like_number(who) {
+            let names = self.names().await.unwrap_or_default();
+            let number: String = who
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect();
+            return Ok((names.of(&number), number));
+        }
+        let mut hits = self.find_contacts(who).await?;
+        // the same name and number stored twice is one choice
+        hits.dedup_by(|a, b| a.name == b.name && a.number == b.number);
+        let c = self.choose(who, hits, term)?;
+        Ok((c.name, c.number))
+    }
+
+    /// The one contact record the user means (duplicates stay separate: each is a record).
+    async fn resolve_contact(&mut self, who: &str, term: &mut Term<'_>) -> Result<Contact, String> {
+        let hits = if looks_like_number(who) {
+            let names = self.names().await?;
+            let target = Number::parse(who, names.country());
+            let all: Vec<Contact> = self.get(m::CONTACTS_LIST, self.target()).await?;
+            all.into_iter()
+                .filter(|c| Number::parse(&c.number, names.country()) == target)
+                .collect()
+        } else {
+            self.find_contacts(who).await?
+        };
+        self.choose(who, hits, term)
+    }
+
+    async fn find_contacts(&mut self, who: &str) -> Result<Vec<Contact>, String> {
+        let all: Vec<Contact> = self.get(m::CONTACTS_LIST, self.target()).await?;
+        let w = who.to_lowercase();
+        let mut hits: Vec<Contact> = all
+            .into_iter()
+            .filter(|c| c.name.to_lowercase().contains(&w))
+            .collect();
+        hits.sort_by_key(|c| (c.name.to_lowercase(), c.number.clone()));
+        Ok(hits)
+    }
+
+    fn choose(
+        &self,
+        who: &str,
+        mut hits: Vec<Contact>,
+        term: &mut Term<'_>,
+    ) -> Result<Contact, String> {
+        let label = |c: &Contact| format!("{} ({}, {})", c.name, c.number, source_name(&c.source));
+        match hits.len() {
+            0 => Err(format!("no contact matches {who:?}")),
+            1 => Ok(hits.remove(0)),
+            n if !term.interactive || self.cli.json => Err(format!(
+                "{who:?} matches {n} contacts: {}",
+                hits.iter().map(label).collect::<Vec<_>>().join("; ")
+            )),
+            n => {
+                for (i, c) in hits.iter().enumerate() {
+                    let _ = writeln!(term.out, "{:>2}) {}", i + 1, label(c));
+                }
+                let _ = write!(term.out, "which one (1-{n})? ");
+                let _ = term.out.flush();
+                let mut line = String::new();
+                let _ = term.input.read_line(&mut line);
+                match line.trim().parse::<usize>() {
+                    Ok(i) if (1..=n).contains(&i) => Ok(hits.remove(i - 1)),
+                    _ => Err("no contact chosen".into()),
+                }
+            }
+        }
+    }
+}
+
+/// `--sim 1` is slot 0.
+fn slot_index(sim: Option<u32>) -> Result<Option<u32>, String> {
+    match sim {
+        Some(0) => Err("SIMs are numbered from 1".into()),
+        Some(n) => Ok(Some(n - 1)),
+        None => Ok(None),
+    }
+}
+
+fn looks_like_number(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty()
+        && s.chars().any(|c| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_digit() || " +-*#".contains(c))
+}
+
+fn source_name(s: &ContactSource) -> String {
+    match s {
+        ContactSource::Sim { .. } => "SIM".into(),
+        ContactSource::Phone { .. } => "phone".into(),
+        ContactSource::App { account_type, .. } => account_type
+            .rsplit('.')
+            .next()
+            .unwrap_or(account_type)
+            .to_owned(),
+    }
+}
+
+fn ask_yes(term: &mut Term<'_>, question: &str) -> bool {
+    let _ = write!(term.out, "{question} [y/N] ");
+    let _ = term.out.flush();
+    let mut line = String::new();
+    let _ = term.input.read_line(&mut line);
+    matches!(line.trim(), "y" | "Y" | "yes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_numbers_from_names() {
+        assert!(looks_like_number("+98 913-123 4567"));
+        assert!(looks_like_number("*140#"));
+        assert!(!looks_like_number("ali"));
+        assert!(!looks_like_number("ali2"));
+        assert!(!looks_like_number("+"));
+    }
+
+    #[test]
+    fn sims_are_numbered_from_one() {
+        assert_eq!(slot_index(Some(1)), Ok(Some(0)));
+        assert_eq!(slot_index(None), Ok(None));
+        assert!(slot_index(Some(0)).is_err());
+    }
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+}
