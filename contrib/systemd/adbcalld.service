@@ -1,0 +1,11 @@
+[Unit]
+Description=adbcall daemon: SMS, calls, contacts and SIM of your Android phone over adb
+Documentation=https://github.com/f0x1en/adbcall
+
+[Service]
+ExecStart=%h/.cargo/bin/adbcalld
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
