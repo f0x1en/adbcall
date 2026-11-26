@@ -1,0 +1,12 @@
+[package]
+name = "adbcall"
+description = "Use your Android phone's SMS, calls, contacts and SIM from your Linux PC over adb, no phone app needed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
