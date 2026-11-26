@@ -1,0 +1,422 @@
+//! End to end: the real server on a temporary socket, with fake phones behind a fake backend.
+
+#[path = "../../adbcall-core/tests/common/mod.rs"]
+mod common;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use adbcall_adb::{Device, DeviceState, ShellOutput};
+use adbcall_core::Shell;
+use adbcall_proto::codec;
+use adbcall_proto::events::Event;
+use adbcall_proto::rpc::{Id, Incoming, Request, Response, code};
+use adbcalld::backend::Backend;
+use common::{FakePhone, SmsRow};
+use serde_json::{Value, json};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::{mpsc, oneshot};
+
+/// A shell on a shared fake phone.
+#[derive(Debug, Clone)]
+struct Shared(Arc<FakePhone>);
+
+impl Shell for Shared {
+    fn run(&self, command: &str) -> impl Future<Output = adbcall_core::Result<ShellOutput>> + Send {
+        self.0.run(command)
+    }
+}
+
+struct FakeBackend {
+    phones: HashMap<String, Arc<FakePhone>>,
+    lists: Mutex<Option<mpsc::Receiver<Vec<Device>>>>,
+}
+
+impl Backend for FakeBackend {
+    type Shell = Shared;
+
+    async fn track(&self, tx: mpsc::Sender<Vec<Device>>) {
+        let mut rx = self.lists.lock().unwrap().take().expect("track runs once");
+        while let Some(list) = rx.recv().await {
+            if tx.send(list).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn shell(&self, serial: &str) -> Shared {
+        Shared(self.phones[serial].clone())
+    }
+}
+
+fn device(serial: &str, state: DeviceState) -> Device {
+    Device {
+        serial: serial.into(),
+        state,
+        product: None,
+        model: Some("Pixel_Test".into()),
+        device: None,
+        transport_id: Some(1),
+    }
+}
+
+fn inbox() -> Vec<SmsRow> {
+    vec![SmsRow {
+        id: 1,
+        thread_id: 1,
+        address: "+15550100".into(),
+        date: 1_700_000_000_000,
+        kind: 1,
+        read: false,
+        sub_id: 2,
+        error_code: -1,
+        body: "hello".into(),
+    }]
+}
+
+struct Daemon {
+    socket: PathBuf,
+    devices: mpsc::Sender<Vec<Device>>,
+    stop: Option<oneshot::Sender<()>>,
+    done: tokio::task::JoinHandle<std::io::Result<()>>,
+    _dir: tempfile::TempDir,
+}
+
+async fn daemon(serials: &[&str]) -> Daemon {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("adbcall.sock");
+    let (devices, rx) = mpsc::channel(8);
+    let backend = Arc::new(FakeBackend {
+        phones: serials
+            .iter()
+            .map(|s| ((*s).to_owned(), Arc::new(FakePhone::new(inbox()))))
+            .collect(),
+        lists: Mutex::new(Some(rx)),
+    });
+    let (stop, stopped) = oneshot::channel();
+    let path = socket.clone();
+    let done = tokio::spawn(async move {
+        adbcalld::server::serve(backend, &path, Arc::new(|_, _| Vec::new()), async {
+            let _ = stopped.await;
+        })
+        .await
+    });
+    for _ in 0..100 {
+        if UnixStream::connect(&socket).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Daemon {
+        socket,
+        devices,
+        stop: Some(stop),
+        done,
+        _dir: dir,
+    }
+}
+
+impl Daemon {
+    async fn stop(mut self) -> std::io::Result<()> {
+        let _ = self.stop.take().unwrap().send(());
+        self.done.await.unwrap()
+    }
+}
+
+struct Client {
+    read: BufReader<OwnedReadHalf>,
+    write: OwnedWriteHalf,
+    events: Vec<Event>,
+    next: i64,
+}
+
+impl Client {
+    async fn connect(socket: &Path) -> Self {
+        let (read, write) = UnixStream::connect(socket).await.unwrap().into_split();
+        Self {
+            read: BufReader::new(read),
+            write,
+            events: Vec::new(),
+            next: 1,
+        }
+    }
+
+    async fn send_raw(&mut self, line: &str) {
+        self.write
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn incoming(&mut self) -> Incoming {
+        let line = tokio::time::timeout(Duration::from_secs(5), codec::read(&mut self.read))
+            .await
+            .expect("daemon answers within 5 s")
+            .unwrap()
+            .expect("daemon keeps the connection open");
+        Incoming::parse(&line).unwrap()
+    }
+
+    /// The next response, keeping any events that arrive first.
+    async fn response(&mut self) -> Response {
+        loop {
+            match self.incoming().await {
+                Incoming::Response(r) => return r,
+                Incoming::Notification(n) => {
+                    self.events.push(Event::from_notification(&n).unwrap());
+                }
+            }
+        }
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Response {
+        let id = self.next;
+        self.next += 1;
+        codec::write(&mut self.write, &Request::new(Id::Num(id), method, params))
+            .await
+            .unwrap();
+        let r = self.response().await;
+        assert_eq!(r.id, Some(Id::Num(id)));
+        r
+    }
+
+    async fn event(&mut self) -> Event {
+        if !self.events.is_empty() {
+            return self.events.remove(0);
+        }
+        match self.incoming().await {
+            Incoming::Notification(n) => Event::from_notification(&n).unwrap(),
+            Incoming::Response(r) => panic!("expected an event, got {r:?}"),
+        }
+    }
+}
+
+fn error_code(r: Response) -> i32 {
+    r.into_result().unwrap_err().code
+}
+
+#[tokio::test]
+async fn without_phones_requests_say_so() {
+    let d = daemon(&[]).await;
+    let mut c = Client::connect(&d.socket).await;
+    assert_eq!(
+        c.call("devices.list", Value::Null)
+            .await
+            .into_result()
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        error_code(c.call("sms.list", json!({})).await),
+        code::NO_DEVICE
+    );
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_that_appears_is_announced_and_served() {
+    let d = daemon(&["FAKE0001"]).await;
+    let mut c = Client::connect(&d.socket).await;
+    assert_eq!(
+        c.call("events.subscribe", Value::Null)
+            .await
+            .into_result()
+            .unwrap(),
+        json!(true)
+    );
+    d.devices
+        .send(vec![device("FAKE0001", DeviceState::Device)])
+        .await
+        .unwrap();
+    assert_eq!(
+        c.event().await,
+        Event::DeviceAdded {
+            serial: "FAKE0001".into(),
+            model: Some("Pixel_Test".into())
+        }
+    );
+    let sms = c
+        .call("sms.list", json!({"limit": 10}))
+        .await
+        .into_result()
+        .unwrap();
+    assert_eq!(sms[0]["body"], "hello");
+    let info = c
+        .call("phone.info", json!({"device": "FAKE0001"}))
+        .await
+        .into_result()
+        .unwrap();
+    assert_eq!(info["sdk"], 33);
+    let slots = c.call("sims.list", json!({})).await.into_result().unwrap();
+    assert_eq!(slots.as_array().unwrap().len(), 2);
+
+    d.devices.send(Vec::new()).await.unwrap();
+    assert_eq!(
+        c.event().await,
+        Event::DeviceRemoved {
+            serial: "FAKE0001".into()
+        }
+    );
+    assert_eq!(
+        error_code(c.call("sms.list", json!({})).await),
+        code::NO_DEVICE
+    );
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn two_phones_need_a_serial() {
+    let d = daemon(&["FAKE0001", "FAKE0002"]).await;
+    let mut c = Client::connect(&d.socket).await;
+    c.call("events.subscribe", Value::Null).await;
+    d.devices
+        .send(vec![
+            device("FAKE0001", DeviceState::Device),
+            device("FAKE0002", DeviceState::Device),
+        ])
+        .await
+        .unwrap();
+    c.event().await;
+    c.event().await;
+    let err = c
+        .call("sms.list", json!({}))
+        .await
+        .into_result()
+        .unwrap_err();
+    assert_eq!(err.code, code::AMBIGUOUS_DEVICE);
+    assert_eq!(err.data, Some(json!(["FAKE0001", "FAKE0002"])));
+    assert!(
+        c.call("sms.list", json!({"device": "FAKE0002"}))
+            .await
+            .into_result()
+            .is_ok()
+    );
+    assert_eq!(
+        error_code(c.call("sms.list", json!({"device": "NOPE"})).await),
+        code::NO_DEVICE
+    );
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn unauthorized_phones_are_listed_but_not_used() {
+    let d = daemon(&["FAKE0001"]).await;
+    let mut c = Client::connect(&d.socket).await;
+    d.devices
+        .send(vec![device("FAKE0001", DeviceState::Unauthorized)])
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let list = c
+        .call("devices.list", Value::Null)
+        .await
+        .into_result()
+        .unwrap();
+    assert_eq!(list[0]["state"], "unauthorized");
+    assert_eq!(
+        error_code(c.call("sms.list", json!({})).await),
+        code::NO_DEVICE
+    );
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn protocol_errors_follow_json_rpc() {
+    let d = daemon(&[]).await;
+    let mut c = Client::connect(&d.socket).await;
+    c.send_raw("{not json").await;
+    let r = c.response().await;
+    assert_eq!((r.id.clone(), error_code(r)), (None, code::PARSE_ERROR));
+    c.send_raw(r#"{"jsonrpc":"1.0","id":1,"method":"devices.list"}"#)
+        .await;
+    assert_eq!(error_code(c.response().await), code::INVALID_REQUEST);
+    assert_eq!(
+        error_code(c.call("nope", Value::Null).await),
+        code::METHOD_NOT_FOUND
+    );
+    assert_eq!(
+        error_code(c.call("sms.list", json!({"limt": 5})).await),
+        code::INVALID_PARAMS
+    );
+    // a notification gets no response: the next response belongs to the next call
+    c.send_raw(r#"{"jsonrpc":"2.0","method":"devices.list"}"#)
+        .await;
+    assert!(
+        c.call("devices.list", Value::Null)
+            .await
+            .into_result()
+            .is_ok()
+    );
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn requests_on_one_connection_run_concurrently() {
+    let d = daemon(&["FAKE0001"]).await;
+    let mut c = Client::connect(&d.socket).await;
+    c.call("events.subscribe", Value::Null).await;
+    d.devices
+        .send(vec![device("FAKE0001", DeviceState::Device)])
+        .await
+        .unwrap();
+    c.event().await;
+    for id in [10, 11] {
+        codec::write(
+            &mut c.write,
+            &Request::new(Id::Num(id), "sms.list", json!({})),
+        )
+        .await
+        .unwrap();
+    }
+    let mut ids = vec![c.response().await.id, c.response().await.id];
+    ids.sort_by_key(|i| format!("{i:?}"));
+    assert_eq!(ids, [Some(Id::Num(10)), Some(Id::Num(11))]);
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_socket_is_private_unique_and_cleaned_up() {
+    let d = daemon(&[]).await;
+    let mode = std::fs::metadata(&d.socket).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let backend = Arc::new(FakeBackend {
+        phones: HashMap::new(),
+        lists: Mutex::new(Some(mpsc::channel(1).1)),
+    });
+    let second =
+        adbcalld::server::serve(backend, &d.socket, Arc::new(|_, _| Vec::new()), async {}).await;
+    assert_eq!(second.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+    let socket = d.socket.clone();
+    d.stop().await.unwrap();
+    assert!(!socket.exists(), "socket removed on shutdown");
+}
+
+#[tokio::test]
+async fn a_stale_socket_file_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("adbcall.sock");
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap()); // leaves the file behind
+    assert!(socket.exists());
+    let backend = Arc::new(FakeBackend {
+        phones: HashMap::new(),
+        lists: Mutex::new(Some(mpsc::channel(1).1)),
+    });
+    let (stop, stopped) = oneshot::channel::<()>();
+    let path = socket.clone();
+    let task = tokio::spawn(async move {
+        adbcalld::server::serve(backend, &path, Arc::new(|_, _| Vec::new()), async {
+            let _ = stopped.await;
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(UnixStream::connect(&socket).await.is_ok());
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
