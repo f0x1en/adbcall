@@ -37,6 +37,11 @@ const SIM_REFUSED: &str = "the SIM refused the write (restart the phone if this 
 
 /// Where a contact lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum ContactSource {
     /// On the SIM card. `index` is the record number on Samsung phones.
     Sim {
@@ -61,6 +66,11 @@ pub enum ContactSource {
 
 /// Where to create a contact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Store {
     /// The SIM card of the default slot.
     Sim,
@@ -70,6 +80,11 @@ pub enum Store {
 
 /// One name and one number.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub struct Contact {
     /// Where it lives.
     pub source: ContactSource,

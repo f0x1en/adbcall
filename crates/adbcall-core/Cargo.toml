@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 adbcall-adb = { version = "0.1.0", path = "../adbcall-adb" }
 phonenumber = "0.3.10"
+serde = { version = "1.0.229", features = ["derive"], optional = true }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["time"] }
 tracing = "0.1.44"
@@ -21,3 +22,6 @@ tracing = "0.1.44"
 [dev-dependencies]
 proptest = "1.11.0"
 tokio = { version = "1.54.1", features = ["rt", "macros"] }
+
+[features]
+serde = ["dep:serde"]

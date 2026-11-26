@@ -12,6 +12,11 @@ use crate::{Error, Number, Result, Shell, parts, sh_quote};
 
 /// One SMS.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub struct Sms {
     /// Row id in the phone's SMS database.
     pub id: i64,
@@ -35,6 +40,11 @@ pub struct Sms {
 
 /// The `type` column of an SMS row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SmsKind {
     /// Received.
     Inbox,
@@ -167,6 +177,11 @@ impl IsmsLayout {
 
 /// Final state of a sent message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SendStatus {
     /// The network accepted it.
     Sent,
@@ -181,6 +196,11 @@ pub enum SendStatus {
 
 /// Result of [`Phone::send_sms`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub struct SendReport {
     /// How it ended.
     pub status: SendStatus,

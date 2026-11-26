@@ -4,6 +4,11 @@ use crate::{Error, Result};
 
 /// Facts that do not change while the phone is connected.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub struct DeviceInfo {
     /// Android API level, e.g. 33 for Android 13. Decides which system calls are used.
     pub sdk: u32,
@@ -17,6 +22,11 @@ pub struct DeviceInfo {
 
 /// One active SIM.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub struct SimSlot {
     /// Physical slot, from 0.
     pub slot: u32,

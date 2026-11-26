@@ -17,6 +17,11 @@ const SIM_CONNECTION_SERVICE: &str =
 
 /// One call log entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub struct Call {
     /// Row id in the phone's call log.
     pub id: i64,
@@ -34,6 +39,11 @@ pub struct Call {
 
 /// The `type` column of a call log row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum CallKind {
     /// Answered incoming call.
     Incoming,
@@ -89,6 +99,11 @@ fn to_call(row: &Row) -> Result<Call> {
 
 /// Call state of one SIM slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum CallState {
     /// No call.
     Idle,

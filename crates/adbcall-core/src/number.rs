@@ -7,6 +7,11 @@ use phonenumber::country::Id;
 
 /// A phone number or sender in a form that compares correctly.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Number {
     /// A valid number in E.164 form, e.g. `+989131234567`.
     E164(String),
