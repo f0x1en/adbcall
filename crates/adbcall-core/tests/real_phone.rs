@@ -96,3 +96,46 @@ async fn call_log_states_and_idle_hang_up() {
     }
     println!("calls: {}, slots: {}", calls.len(), states.len());
 }
+
+#[tokio::test]
+#[ignore = "needs a real phone"]
+async fn lists_contacts_from_every_source() {
+    use adbcall_core::contacts::ContactSource;
+    let phone = adbcall_core::Phone::connect(phone().await).await.unwrap();
+    let all = phone.contacts().await.unwrap();
+    let sim = all
+        .iter()
+        .filter(|c| matches!(c.source, ContactSource::Sim { .. }))
+        .count();
+    assert!(all.iter().all(|c| !c.number.is_empty()));
+    println!("contacts: {} ({} on the SIM)", all.len(), sim);
+}
+
+/// Add, edit and delete a temporary contact in `store`; the contact list must end unchanged.
+async fn round_trip(store: adbcall_core::contacts::Store) {
+    let phone = adbcall_core::Phone::connect(phone().await).await.unwrap();
+    let before = phone.contacts().await.unwrap();
+    let added = phone
+        .add_contact(store, "adbcall-test", "+15550199")
+        .await
+        .unwrap();
+    let edited = phone
+        .edit_contact(&added, "adbcall-test2", "+15550198")
+        .await
+        .unwrap();
+    assert_eq!(edited.name, "adbcall-test2");
+    phone.delete_contact(&edited).await.unwrap();
+    assert_eq!(phone.contacts().await.unwrap(), before);
+}
+
+#[tokio::test]
+#[ignore = "needs a real phone; writes a temporary SIM contact"]
+async fn sim_contact_round_trip() {
+    round_trip(adbcall_core::contacts::Store::Sim).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a real phone; writes a temporary phone-storage contact"]
+async fn phone_contact_round_trip() {
+    round_trip(adbcall_core::contacts::Store::Phone).await;
+}

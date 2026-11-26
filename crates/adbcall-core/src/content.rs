@@ -275,7 +275,7 @@ async fn fetch_row<S: Shell>(
 /// Split `content query` stdout into row texts (without the `Row: N ` prefix, with the row's
 /// trailing newline removed). Rows are numbered from 0, so only `Row: <next index> ` at the start
 /// of a line counts as a new row.
-fn split_rows(text: &str) -> Vec<&str> {
+pub(crate) fn split_rows(text: &str) -> Vec<&str> {
     if text.trim_end() == "No result found." || text.is_empty() {
         return Vec::new();
     }
@@ -308,7 +308,7 @@ fn split_rows(text: &str) -> Vec<&str> {
 }
 
 /// Split one row text on the known `, col=` separators. `None` if a separator is missing.
-fn parse_fields(row: &str, cols: &[&str]) -> Option<Vec<Option<String>>> {
+pub(crate) fn parse_fields(row: &str, cols: &[&str]) -> Option<Vec<Option<String>>> {
     let mut rest = row.strip_prefix(&format!("{}=", cols.first()?))?;
     let mut values = Vec::with_capacity(cols.len());
     for next in &cols[1..] {
