@@ -1,7 +1,9 @@
 //! Event pollers: adb has no push channel for SMS or calls without an app on the phone, so
-//! each ready phone gets one task that polls two cheap things: the newest SMS row id and the
-//! call state per SIM slot. Full messages are fetched only when the id moved.
+//! each ready phone gets one task that polls three cheap things: the newest SMS row id, the
+//! call state per SIM slot and the notification list. Full messages are fetched only when the
+//! id moved.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,6 +35,7 @@ async fn poll<S: Shell + Send + Sync + 'static>(
     // the first look only sets the starting point: old messages and calls are not news
     let mut last_id: Option<i64> = None;
     let mut last_states: Option<Vec<CallState>> = None;
+    let mut last_updates: Option<HashMap<String, i64>> = None;
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -76,6 +79,24 @@ async fn poll<S: Shell + Send + Sync + 'static>(
                 last_states = Some(states);
             }
             Err(e) => tracing::debug!(serial, error = %e, "call state poll failed"),
+        }
+        match phone.notifications().await {
+            Ok(list) => {
+                let updates: HashMap<String, i64> =
+                    list.iter().map(|n| (n.key.clone(), n.updated)).collect();
+                if let Some(old) = &last_updates {
+                    for n in list {
+                        if !n.ongoing && !n.summary && old.get(&n.key) != Some(&n.updated) {
+                            let _ = events.send(Event::NotificationPosted {
+                                serial: serial.clone(),
+                                notification: n,
+                            });
+                        }
+                    }
+                }
+                last_updates = Some(updates);
+            }
+            Err(e) => tracing::debug!(serial, error = %e, "notification poll failed"),
         }
     }
 }

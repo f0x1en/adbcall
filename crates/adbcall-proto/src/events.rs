@@ -1,6 +1,7 @@
 //! Events the daemon pushes to subscribed clients as JSON-RPC notifications.
 
 use adbcall_core::calls::CallState;
+use adbcall_core::notifications::Notification as PhoneNotification;
 use adbcall_core::sms::Sms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,6 +43,14 @@ pub enum Event {
         slot: u32,
         /// New state.
         state: CallState,
+    },
+    /// A notification appeared or changed on the phone (not ongoing ones or group summaries).
+    #[serde(rename = "notification.posted")]
+    NotificationPosted {
+        /// adb serial.
+        serial: String,
+        /// The notification.
+        notification: PhoneNotification,
     },
 }
 

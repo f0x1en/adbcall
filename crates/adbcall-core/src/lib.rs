@@ -5,6 +5,7 @@ pub mod contacts;
 pub mod content;
 mod error;
 mod info;
+pub mod notifications;
 mod number;
 pub mod parts;
 mod phone;

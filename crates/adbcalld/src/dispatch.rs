@@ -87,6 +87,17 @@ where
                     .map_err(rpc)?,
             )
         }
+        m::NOTIFICATIONS_LIST => {
+            let p: m::Target = parse(params)?;
+            json(
+                devices
+                    .pick(p.device.as_deref())
+                    .await?
+                    .notifications()
+                    .await
+                    .map_err(rpc)?,
+            )
+        }
         m::CALLS_DIAL => {
             let p: m::Dial = parse(params)?;
             let phone = devices.pick(p.device.as_deref()).await?;

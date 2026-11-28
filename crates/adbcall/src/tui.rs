@@ -25,7 +25,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::cli::{rpc, source_name};
 use crate::client::{Client, ClientError};
-use crate::output::{Names, call_kind, duration, fit, sms_country, when};
+use crate::output::{Names, call_kind, duration, fit, notification_line, sms_country, when};
 
 /// Run the full-screen view until the user quits.
 ///
@@ -279,7 +279,8 @@ impl App {
             Event::DeviceAdded { serial, .. }
             | Event::DeviceRemoved { serial }
             | Event::SmsReceived { serial, .. }
-            | Event::CallStateChanged { serial, .. } => serial,
+            | Event::CallStateChanged { serial, .. }
+            | Event::NotificationPosted { serial, .. } => serial,
         };
         if self.device.as_ref().is_some_and(|d| d != serial) {
             return;
@@ -304,6 +305,11 @@ impl App {
                     self.ask(m::CALLS_LIST, json!({"limit": 200}), Msg::Calls);
                 }
                 self.call_state.insert(slot, state);
+            }
+            Event::NotificationPosted {
+                notification: n, ..
+            } => {
+                self.status = format!("{}: {}", n.package, notification_line(&n));
             }
         }
     }

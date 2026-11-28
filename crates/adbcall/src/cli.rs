@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use adbcall_core::calls::{Call, CallState};
 use adbcall_core::contacts::{Contact, ContactSource, Store};
+use adbcall_core::notifications::Notification;
 use adbcall_core::sms::{SendReport, SendStatus, Sms, SmsKind};
 use adbcall_core::{DeviceInfo, Number, SimSlot};
 use adbcall_proto::events::Event;
@@ -15,7 +16,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use crate::client::{Client, ClientError};
-use crate::output::{Names, Style, call_kind, duration, fit, sms_country, when};
+use crate::output::{Names, Style, call_kind, duration, fit, notification_line, sms_country, when};
 
 /// Use your Android phone's SMS, calls, contacts and SIM from this PC (needs adbcalld).
 #[derive(Debug, Parser)]
@@ -54,8 +55,14 @@ enum Cmd {
     /// Contacts on the SIM and the phone.
     #[command(subcommand)]
     Contacts(ContactsCmd),
-    /// Print new SMS, calls and phones as they happen.
-    Watch,
+    /// Notifications on the phone now.
+    Notifications,
+    /// Print new SMS, calls, notifications and phones as they happen.
+    Watch {
+        /// Also show each event as a desktop notification (needs `notify-send`).
+        #[arg(long)]
+        desktop: bool,
+    },
     /// Full-screen view: conversations, call log and contacts, updated live.
     Tui,
     /// Print a shell completion script, e.g. `adbcall completions zsh`.
@@ -366,7 +373,21 @@ impl Ctx<'_> {
             Cmd::Sms(c) => self.sms(c, term).await?,
             Cmd::Calls(c) => self.calls(c, term).await?,
             Cmd::Contacts(c) => self.contacts(c, term).await?,
-            Cmd::Watch => self.watch(term).await?,
+            Cmd::Notifications => {
+                let list: Vec<Notification> = self.get(m::NOTIFICATIONS_LIST, target).await?;
+                if !self.json(term, &list) {
+                    for n in &list {
+                        let _ = writeln!(
+                            term.out,
+                            "{}  {}  {}",
+                            self.style.dim(&when(n.updated)),
+                            fit(&n.package, 28),
+                            notification_line(n)
+                        );
+                    }
+                }
+            }
+            Cmd::Watch { desktop } => self.watch(*desktop, term).await?,
             Cmd::Completions { .. } | Cmd::Tui => unreachable!("handled before connecting"),
         }
         Ok(())
@@ -648,7 +669,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    async fn watch(&mut self, term: &mut Term<'_>) -> Res {
+    async fn watch(&mut self, desktop: bool, term: &mut Term<'_>) -> Res {
         let _: bool = self.get(m::EVENTS_SUBSCRIBE, Value::Null).await?;
         let mut names = self.names().await.unwrap_or_default();
         if !self.cli.json {
@@ -656,10 +677,13 @@ impl Ctx<'_> {
                 term.out,
                 "{}",
                 self.style
-                    .dim("watching for SMS, calls and phones (Ctrl+C to stop)")
+                    .dim("watching for SMS, calls, notifications and phones (Ctrl+C to stop)")
             );
         }
         while let Some(event) = self.client.next_event().await.map_err(rpc)? {
+            if desktop {
+                show_on_desktop(&event, &names);
+            }
             if self.json(term, &event.to_notification()) {
                 continue;
             }
@@ -690,6 +714,11 @@ impl Ctx<'_> {
                     CallState::OffHook => format!("SIM {} in a call", slot + 1),
                     CallState::Idle => format!("SIM {} call ended", slot + 1),
                 },
+                Event::NotificationPosted { notification, .. } => format!(
+                    "{}: {}",
+                    self.style.bold(&notification.package),
+                    notification_line(notification)
+                ),
             };
             let _ = writeln!(term.out, "{now} {line}");
             if matches!(event, Event::DeviceAdded { .. }) {
@@ -811,6 +840,39 @@ fn ask_yes(term: &mut Term<'_>, question: &str) -> bool {
     let mut line = String::new();
     let _ = term.input.read_line(&mut line);
     matches!(line.trim(), "y" | "Y" | "yes")
+}
+
+/// Show an event as a desktop notification through `notify-send`.
+fn show_on_desktop(event: &Event, names: &Names) {
+    // no SmsReceived: the phone's SMS app posts its own notification, which comes through
+    let (app, summary, body) = match event {
+        Event::CallStateChanged {
+            slot,
+            state: CallState::Ringing { number },
+            ..
+        } => (
+            "Phone".to_owned(),
+            format!("SIM {} ringing", slot + 1),
+            number
+                .as_deref()
+                .map_or_else(|| "hidden number".into(), |n| names.of(n)),
+        ),
+        Event::NotificationPosted {
+            notification: n, ..
+        } => (
+            n.package.clone(),
+            n.title.clone().unwrap_or_else(|| n.package.clone()),
+            n.text.clone().unwrap_or_default(),
+        ),
+        _ => return,
+    };
+    // `--` so a text starting with `-` is not read as an option
+    let r = std::process::Command::new("notify-send")
+        .args(["--app-name", &app, "--", &summary, &body])
+        .status();
+    if let Err(e) = r {
+        eprintln!("notify-send failed: {e}");
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@
 //! | `contacts.add` | [`ContactAdd`] | `Contact` |
 //! | `contacts.edit` | [`ContactEdit`] | `Contact` |
 //! | `contacts.delete` | [`ContactDelete`] | `null` |
+//! | `notifications.list` | [`Target`] | `[Notification]` |
 //! | `events.subscribe` | – | `true`; events then arrive as notifications |
 
 use adbcall_core::contacts::{Contact, Store};
@@ -53,6 +54,8 @@ pub const CONTACTS_ADD: &str = "contacts.add";
 pub const CONTACTS_EDIT: &str = "contacts.edit";
 /// `contacts.delete`
 pub const CONTACTS_DELETE: &str = "contacts.delete";
+/// `notifications.list`
+pub const NOTIFICATIONS_LIST: &str = "notifications.list";
 /// `events.subscribe`
 pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
 

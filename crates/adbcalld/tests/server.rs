@@ -474,6 +474,34 @@ async fn new_sms_and_call_changes_become_events() {
             ..
         }
     ));
+
+    // an ongoing one is skipped, a normal one comes through
+    *phone.notifications.lock().unwrap() = "  Notification List:
+    NotificationRecord(0x1: pkg=org.example.sync)
+      flags=0x62
+      key=0|org.example.sync|1|null|10062
+      mUpdateTimeMs=10(x)
+    NotificationRecord(0x2: pkg=org.example.chat)
+      flags=0x10
+      key=0|org.example.chat|7|null|10100
+            extras={
+                android.title=String (Ann)
+                android.text=String (hello)
+            }
+      mUpdateTimeMs=20(x)
+"
+    .into();
+    match c.event().await {
+        Event::NotificationPosted {
+            notification: n, ..
+        } => {
+            assert_eq!(
+                (n.package.as_str(), n.title.as_deref(), n.text.as_deref()),
+                ("org.example.chat", Some("Ann"), Some("hello"))
+            );
+        }
+        other => panic!("expected notification.posted, got {other:?}"),
+    }
     d.stop().await.unwrap();
 }
 

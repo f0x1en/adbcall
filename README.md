@@ -3,8 +3,8 @@
 Use your Android phone's SMS, calls, contacts and SIM from your Linux PC, over adb.
 No app on the phone, no root.
 
-Work in progress: the phone layer, the daemon, the CLI and the terminal UI work;
-notification mirroring, Wi-Fi and Bluetooth call audio come next.
+Work in progress: the phone layer, the daemon, the CLI, the terminal UI and notification
+mirroring work; Wi-Fi and Bluetooth call audio come next.
 
 ## What works
 
@@ -13,6 +13,7 @@ notification mirroring, Wi-Fi and Bluetooth call audio come next.
 | SMS | messages, threads, new-message events | send (single and multipart), pick the SIM, wait for sent/failed |
 | Calls | call log, call state per SIM, ringing events | dial (pick the SIM), answer, hang up |
 | Contacts | SIM, phone storage, app-synced (read-only) | create, edit, delete on the SIM and in phone storage |
+| Notifications | all apps' notifications, new-notification events, desktop popups | |
 | SIM | carrier, country, state, network, signal, default SIM for SMS/calls/data | |
 | Phones | several at once, plugged in and out at any time | |
 
@@ -39,7 +40,9 @@ adbcall (CLI and TUI)    ──JSON-RPC over a Unix socket──>  adbcalld
 - Sending SMS and answering calls use the phone's own system services (`isms`, `telecom`)
   as the adb shell user, with transaction codes per Android version.
 - `adbcalld` tracks phones, serves JSON-RPC 2.0 (one message per line) and polls each phone
-  cheaply for new messages and call changes, which it pushes as events.
+  cheaply for new messages, call changes and notifications, which it pushes as events.
+  Notifications come from `dumpsys notification --noredact`; ongoing ones (music, sync)
+  and group summaries are not events.
 
 ## Run the daemon
 
@@ -59,6 +62,15 @@ echo '{"jsonrpc":"2.0","id":1,"method":"sims.list"}' | socat - UNIX-CONNECT:$XDG
 
 Methods and events are listed in [`crates/adbcall-proto/src/methods.rs`](crates/adbcall-proto/src/methods.rs)
 and [`events.rs`](crates/adbcall-proto/src/events.rs).
+
+## Desktop notifications
+
+`adbcall watch --desktop` prints events and shows phone notifications and ringing calls as
+desktop notifications through `notify-send`. To start it with Sway:
+
+```
+exec adbcall watch --desktop
+```
 
 ## Terminal UI
 

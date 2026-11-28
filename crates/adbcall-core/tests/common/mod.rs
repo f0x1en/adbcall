@@ -60,6 +60,8 @@ pub struct FakePhone {
     /// `mCallState` per slot: 0 idle, 1 ringing, 2 off-hook.
     pub call_state: Mutex<[u8; 2]>,
     pub ringing_number: Mutex<String>,
+    /// The "Notification List" section `dumpsys notification` prints.
+    pub notifications: Mutex<String>,
     /// (tel: URI, default outgoing account at the moment of dialing)
     pub dialed: Mutex<Vec<(String, Option<String>)>>,
     /// A dialed call goes off-hook at once.
@@ -84,6 +86,7 @@ impl FakePhone {
             default_outgoing: Mutex::new(Some("2".into())),
             call_state: Mutex::new([0, 0]),
             ringing_number: Mutex::new(String::new()),
+            notifications: Mutex::new("  Notification List:\n".into()),
             dialed: Mutex::new(Vec::new()),
             connects: true,
             sim_contacts: Mutex::new(Vec::new()),
@@ -168,6 +171,9 @@ impl FakePhone {
         }
         if command.starts_with("content query") {
             return self.content_query(command);
+        }
+        if command.starts_with("dumpsys notification --noredact") {
+            return out(&self.notifications.lock().unwrap());
         }
         panic!("fake phone got an unexpected command: {command}");
     }

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use adbcall_core::calls::CallKind;
 use adbcall_core::contacts::Contact;
+use adbcall_core::notifications::Notification;
 use adbcall_core::{Number, SimSlot};
 
 /// Text styling; a no-op when color is off.
@@ -59,6 +60,17 @@ pub fn duration(secs: u64) -> String {
 pub fn fit(s: &str, width: usize) -> String {
     let cut: String = s.chars().take(width).collect();
     format!("{cut:<width$}")
+}
+
+/// Title and text of a notification on one line.
+#[must_use]
+pub fn notification_line(n: &Notification) -> String {
+    [n.title.as_deref(), n.text.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(": ")
+        .replace('\n', " ")
 }
 
 /// Short word for a call log entry.
