@@ -44,12 +44,8 @@ fn emu(serial: &str, args: &[&str]) {
 /// Phone state for a failed CI run: call state, telecom calls, notifications, contacts.
 fn dump(serial: &str) {
     let script = "dumpsys telephony.registry | grep -E 'Phone Id|mCallState'; \
-        dumpsys telecom | grep -E 'Call id|state|mCallState' | head -30; \
-        dumpsys notification --noredact | grep -A25 adbcall-ci | head -60; \
-        content insert --uri content://com.android.contacts/raw_contacts \
-          --bind account_type:n: --bind account_name:n: --bind sourceid:s:adbcall-dump; \
-        content query --uri content://com.android.contacts/raw_contacts \
-          --projection _id:account_type:sourceid";
+        dumpsys telecom | grep -E 'Call id=' | head -5; \
+        logcat -d -b main,system,radio | grep -iE 'telecom.*(answer|accept)|acceptRinging|ANSWER' | tail -30";
     let out = Command::new("adb")
         .args(["-s", serial, "shell", script])
         .output()
@@ -93,6 +89,10 @@ async fn facts_sims_status() {
 #[ignore = "needs an Android emulator"]
 async fn receives_and_sends_sms() {
     let (phone, serial) = emulator().await;
+    if phone.info().sdk < 29 {
+        println!("skipped: Android 9 does not let the adb shell read SMS (READ_SMS)");
+        return;
+    }
     let before = phone.newest_sms_id().await.unwrap();
     emu(&serial, &["sms", "send", "5550100", "adbcall ci inbound"]);
     eventually(&serial, "the injected SMS", async || {
@@ -151,6 +151,14 @@ async fn answers_and_ends_an_incoming_call() {
 #[ignore = "needs an Android emulator"]
 async fn dials_and_hangs_up() {
     let (phone, serial) = emulator().await;
+    // a call left over from a failed test blocks dialing
+    let _ = Command::new("adb")
+        .args(["-s", &serial, "emu", "gsm", "cancel", "5550111"])
+        .status();
+    eventually(&serial, "idle before dialing", async || {
+        phone.call_states().await.unwrap()[0] == CallState::Idle
+    })
+    .await;
     phone.dial("5550122", None).await.unwrap();
     eventually(&serial, "off-hook after dial", async || {
         phone.call_states().await.unwrap()[0] == CallState::OffHook

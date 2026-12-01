@@ -259,13 +259,22 @@ impl<S: Shell> Phone<S> {
                 .map_or(0, |d| d.as_nanos())
         );
         let raw = format!("{CONTACTS}/raw_contacts");
+        // no account = phone storage; Android 9's `content` has no null type, and the
+        // columns are NULL by default there
+        let account = if self.info().sdk < 29 {
+            String::new()
+        } else {
+            format!(
+                " {} {}",
+                bind("account_type", 'n', ""),
+                bind("account_name", 'n', "")
+            )
+        };
         run_ok(
             self.shell(),
             &format!(
-                "content insert --uri {} {} {} {}",
+                "content insert --uri {}{account} {}",
                 sh_quote(&raw),
-                bind("account_type", 'n', ""),
-                bind("account_name", 'n', ""),
                 bind("sourceid", 's', &marker)
             ),
         )

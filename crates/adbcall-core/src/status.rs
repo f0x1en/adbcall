@@ -47,8 +47,9 @@ impl<S: Shell> Phone<S> {
             &format!(
                 "dumpsys battery; echo {SPLIT}; \
                  content query --uri content://sms/inbox --projection _id --where read=0; \
-                 echo {SPLIT}; cmd role get-role-holders android.app.role.SMS 2>/dev/null \
-                 || settings get secure sms_default_application"
+                 echo {SPLIT}; r=$(cmd role get-role-holders android.app.role.SMS 2>/dev/null); \
+                 case \"$r\" in ''|Unknown*) settings get secure sms_default_application;; \
+                 *) echo \"$r\";; esac"
             ),
         )
         .await?;
@@ -65,7 +66,7 @@ impl<S: Shell> Phone<S> {
             sms_app: role
                 .split([';', '\n'])
                 .map(str::trim)
-                .find(|p| !p.is_empty())
+                .find(|p| !p.is_empty() && *p != "null")
                 .map(str::to_owned),
         })
     }
