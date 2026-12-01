@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use adbcall_core::calls::CallState;
+use adbcall_core::contacts::Contact;
 use adbcall_core::{DeviceInfo, SimSlot};
 use adbcall_proto::events::Event;
 use adbcall_proto::methods::{self as m, PhoneStatus};
@@ -280,6 +281,128 @@ async fn act(p: &Popup, chosen: &str, socket: &Path) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// Menu entries of `adbcall menu`.
+const MENU: [&str; 6] = [
+    "Send SMS",
+    "Call",
+    "Answer",
+    "Hang up",
+    "Wi-Fi: enable",
+    "Open TUI",
+];
+
+/// A fuzzel menu of phone actions, for a waybar click or a Sway key binding. Errors are
+/// shown as a popup, since there is no terminal.
+pub async fn menu(socket: &Path, device: Option<&str>) {
+    if let Err(msg) = menu_inner(socket, device).await {
+        notify("adbcall", &msg);
+    }
+}
+
+async fn menu_inner(socket: &Path, device: Option<&str>) -> Result<(), String> {
+    let lines: Vec<String> = MENU.iter().map(|s| (*s).to_owned()).collect();
+    let Some(choice) = pick("Phone: ", &lines)? else {
+        return Ok(());
+    };
+    if choice == "Open TUI" {
+        Command::new("kitty")
+            .args(["-e", "adbcall", "tui"])
+            .spawn()
+            .map_err(|e| format!("cannot start kitty: {e}"))?;
+        return Ok(());
+    }
+    let mut client = Client::connect(socket).await.map_err(|e| e.to_string())?;
+    let target = json!({ "device": device });
+    match choice.as_str() {
+        "Send SMS" | "Call" => {
+            let contacts: Vec<Contact> = client
+                .call(m::CONTACTS_LIST, target.clone())
+                .await
+                .map_err(rpc)?;
+            let prompt = if choice == "Call" {
+                "Call: "
+            } else {
+                "SMS to: "
+            };
+            let Some((name, number)) = pick_contact(prompt, &contacts)? else {
+                return Ok(());
+            };
+            if choice == "Call" {
+                let _: Value = client
+                    .call(m::CALLS_DIAL, json!({ "device": device, "number": number }))
+                    .await
+                    .map_err(rpc)?;
+                return Ok(());
+            }
+            let text = ask_text(&format!("SMS to {name}: "), "")?;
+            if text.is_empty() {
+                return Ok(());
+            }
+            let _: Value = client
+                .call(
+                    m::SMS_SEND,
+                    json!({ "device": device, "to": number, "text": text }),
+                )
+                .await
+                .map_err(rpc)?;
+            notify("SMS", &format!("sent to {name}"));
+        }
+        "Answer" => {
+            let _: Value = client.call(m::CALLS_ANSWER, target).await.map_err(rpc)?;
+        }
+        "Hang up" => {
+            let _: bool = client.call(m::CALLS_HANG_UP, target).await.map_err(rpc)?;
+        }
+        "Wi-Fi: enable" => {
+            let addr: String = client.call(m::WIFI_ENABLE, target).await.map_err(rpc)?;
+            notify(
+                "Phone",
+                &format!("on Wi-Fi at {addr}; the cable can be unplugged"),
+            );
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Pick a contact, or take a typed number. Returns (name to show, number).
+fn pick_contact(prompt: &str, contacts: &[Contact]) -> Result<Option<(String, String)>, String> {
+    let mut lines: Vec<String> = contacts
+        .iter()
+        .map(|c| format!("{}  {}", c.name, c.number))
+        .collect();
+    lines.sort();
+    lines.dedup();
+    let Some(chosen) = pick(prompt, &lines)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        match contacts
+            .iter()
+            .find(|c| format!("{}  {}", c.name, c.number) == chosen)
+        {
+            Some(c) => (c.name.clone(), c.number.clone()),
+            None => (chosen.clone(), chosen), // typed a number
+        },
+    ))
+}
+
+/// One of `lines` (or typed text) from fuzzel; `None` when cancelled.
+fn pick(prompt: &str, lines: &[String]) -> Result<Option<String>, String> {
+    let mut child = Command::new("fuzzel")
+        .args(["--dmenu", "--prompt", prompt])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start fuzzel: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(lines.join("\n").as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    Ok((!chosen.is_empty()).then_some(chosen))
 }
 
 /// One line of text from the user, typed into fuzzel. Empty when cancelled.

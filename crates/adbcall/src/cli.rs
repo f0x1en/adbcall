@@ -74,6 +74,8 @@ enum Cmd {
     },
     /// Full-screen view: conversations, call log and contacts, updated live.
     Tui,
+    /// A fuzzel menu: send SMS, call, answer, hang up, Wi-Fi, open the TUI.
+    Menu,
     /// Print a shell completion script, e.g. `adbcall completions zsh`.
     Completions {
         /// Shell.
@@ -245,6 +247,10 @@ pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) 
     };
     if let Cmd::Status { waybar: true } = cli.cmd {
         crate::desktop::waybar(&socket, cli.device.as_deref(), &mut term.out).await;
+        return 0;
+    }
+    if let Cmd::Menu = cli.cmd {
+        crate::desktop::menu(&socket, cli.device.as_deref()).await;
         return 0;
     }
     if let Cmd::Tui = cli.cmd {
@@ -434,7 +440,9 @@ impl Ctx<'_> {
             }
             Cmd::Wifi(w) => self.wifi(w, target, term).await?,
             Cmd::Watch { desktop } => self.watch(*desktop, term).await?,
-            Cmd::Completions { .. } | Cmd::Tui => unreachable!("handled before connecting"),
+            Cmd::Completions { .. } | Cmd::Tui | Cmd::Menu => {
+                unreachable!("handled before connecting")
+            }
         }
         Ok(())
     }
