@@ -280,7 +280,8 @@ impl App {
             | Event::DeviceRemoved { serial }
             | Event::SmsReceived { serial, .. }
             | Event::CallStateChanged { serial, .. }
-            | Event::NotificationPosted { serial, .. } => serial,
+            | Event::NotificationPosted { serial, .. }
+            | Event::BatteryChanged { serial, .. } => serial,
         };
         if self.device.as_ref().is_some_and(|d| d != serial) {
             return;
@@ -311,6 +312,7 @@ impl App {
             } => {
                 self.status = format!("{}: {}", n.package, notification_line(&n));
             }
+            Event::BatteryChanged { .. } => {}
         }
     }
 

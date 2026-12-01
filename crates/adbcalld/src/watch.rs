@@ -36,10 +36,29 @@ async fn poll<S: Shell + Send + Sync + 'static>(
     let mut last_id: Option<i64> = None;
     let mut last_states: Option<Vec<CallState>> = None;
     let mut last_updates: Option<HashMap<String, i64>> = None;
+    let mut last_battery = None;
+    let mut tick: u32 = 0;
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
+        // battery moves slowly: look about once a minute, not every tick
+        if tick.is_multiple_of(battery_every(every)) {
+            match phone.battery().await {
+                Ok(Some(b)) => {
+                    if last_battery.is_some_and(|old| old != b) {
+                        let _ = events.send(Event::BatteryChanged {
+                            serial: serial.clone(),
+                            battery: b,
+                        });
+                    }
+                    last_battery = Some(b);
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!(serial, error = %e, "battery poll failed"),
+            }
+        }
+        tick = tick.wrapping_add(1);
         match phone.newest_sms_id().await {
             Ok(newest) => {
                 if let Some(seen) = last_id.filter(|seen| newest > *seen) {
@@ -99,4 +118,11 @@ async fn poll<S: Shell + Send + Sync + 'static>(
             Err(e) => tracing::debug!(serial, error = %e, "notification poll failed"),
         }
     }
+}
+
+/// Ticks between battery checks: about 60 s.
+fn battery_every(every: Duration) -> u32 {
+    u32::try_from(60_000 / every.as_millis().max(1))
+        .unwrap_or(u32::MAX)
+        .max(1)
 }

@@ -11,6 +11,7 @@ pub mod parts;
 mod phone;
 mod shell;
 pub mod sms;
+pub mod status;
 
 pub use error::{Error, Result};
 pub use info::{DeviceInfo, SimSlot};

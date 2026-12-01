@@ -5,6 +5,7 @@
 //! |---|---|---|
 //! | `devices.list` | – | `[DeviceSummary]` |
 //! | `phone.info` | [`Target`] | `DeviceInfo` |
+//! | `phone.status` | [`Target`] | [`PhoneStatus`] |
 //! | `sims.list` | [`Target`] | `[SimSlot]` |
 //! | `sms.list` | [`SmsList`] | `[Sms]` |
 //! | `sms.thread` | [`SmsThread`] | `[Sms]` |
@@ -26,12 +27,15 @@
 //! | `events.subscribe` | – | `true`; events then arrive as notifications |
 
 use adbcall_core::contacts::{Contact, Store};
+use adbcall_core::status::Status;
 use serde::{Deserialize, Serialize};
 
 /// `devices.list`
 pub const DEVICES_LIST: &str = "devices.list";
 /// `phone.info`
 pub const PHONE_INFO: &str = "phone.info";
+/// `phone.status`
+pub const PHONE_STATUS: &str = "phone.status";
 /// `sims.list`
 pub const SIMS_LIST: &str = "sims.list";
 /// `sms.list`
@@ -80,6 +84,18 @@ pub struct DeviceSummary {
     pub state: String,
     /// Model as reported by adb, if known.
     pub model: Option<String>,
+}
+
+/// `phone.status` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneStatus {
+    /// adb serial of the phone.
+    pub serial: String,
+    /// `usb` or `wifi`.
+    pub link: String,
+    /// Battery, unread SMS, default SMS app.
+    #[serde(flatten)]
+    pub status: Status,
 }
 
 /// Which phone; `None` = the only connected one.

@@ -3,6 +3,7 @@
 use adbcall_core::calls::CallState;
 use adbcall_core::notifications::Notification as PhoneNotification;
 use adbcall_core::sms::Sms;
+use adbcall_core::status::Battery;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -43,6 +44,14 @@ pub enum Event {
         slot: u32,
         /// New state.
         state: CallState,
+    },
+    /// Battery level or charging changed (checked about once a minute).
+    #[serde(rename = "battery.changed")]
+    BatteryChanged {
+        /// adb serial.
+        serial: String,
+        /// New battery state.
+        battery: Battery,
     },
     /// A notification appeared or changed on the phone (not ongoing ones or group summaries).
     #[serde(rename = "notification.posted")]

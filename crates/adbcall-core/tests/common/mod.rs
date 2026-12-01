@@ -118,6 +118,23 @@ impl FakePhone {
                 self.registry()
             ));
         }
+        if command == "dumpsys battery" || command.starts_with("dumpsys battery;") {
+            let battery = "Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  level: 57\n";
+            if command == "dumpsys battery" {
+                return out(battery);
+            }
+            let unread = self
+                .sms
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m.kind == 1 && !m.read)
+                .count();
+            let rows = "Row: 0 _id=1\n".repeat(unread);
+            return out(&format!(
+                "{battery}@@adbcall-split@@\n{rows}@@adbcall-split@@\norg.fake.messages\n"
+            ));
+        }
         if command == "dumpsys telephony.registry" {
             return out(&self.registry());
         }

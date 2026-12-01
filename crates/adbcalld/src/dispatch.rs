@@ -27,6 +27,16 @@ where
             let p: m::Target = parse(params)?;
             json(devices.pick(p.device.as_deref()).await?.info())
         }
+        m::PHONE_STATUS => {
+            let p: m::Target = parse(params)?;
+            let (serial, phone) = devices.pick_serial(p.device.as_deref()).await?;
+            let wireless = serial.contains(':') || serial.contains("._adb-tls-connect.");
+            json(m::PhoneStatus {
+                link: if wireless { "wifi" } else { "usb" }.into(),
+                serial,
+                status: phone.status().await.map_err(rpc)?,
+            })
+        }
         m::SIMS_LIST => {
             let p: m::Target = parse(params)?;
             json(

@@ -760,6 +760,11 @@ impl Ctx<'_> {
                     CallState::OffHook => format!("SIM {} in a call", slot + 1),
                     CallState::Idle => format!("SIM {} call ended", slot + 1),
                 },
+                Event::BatteryChanged { battery: b, .. } => format!(
+                    "battery {}%{}",
+                    b.level,
+                    if b.charging { ", charging" } else { "" }
+                ),
                 Event::NotificationPosted { notification, .. } => format!(
                     "{}: {}",
                     self.style.bold(&notification.package),

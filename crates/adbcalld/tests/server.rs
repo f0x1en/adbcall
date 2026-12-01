@@ -356,6 +356,28 @@ async fn usb_and_wifi_links_to_one_phone_count_once() {
 }
 
 #[tokio::test]
+async fn phone_status_has_battery_unread_and_link() {
+    let d = daemon(&["192.0.2.7:5555"]).await;
+    let mut c = Client::connect(&d.socket).await;
+    c.call("events.subscribe", Value::Null).await;
+    d.devices
+        .send(vec![device("192.0.2.7:5555", DeviceState::Device)])
+        .await
+        .unwrap();
+    c.event().await;
+    let s = c
+        .call("phone.status", json!({}))
+        .await
+        .into_result()
+        .unwrap();
+    assert_eq!(s["link"], "wifi");
+    assert_eq!(s["battery"], json!({"level": 57, "charging": true}));
+    assert_eq!(s["unread_sms"], 1);
+    assert_eq!(s["sms_app"], "org.fake.messages");
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn wifi_methods_need_a_real_adb_server() {
     let d = daemon(&[]).await;
     let mut c = Client::connect(&d.socket).await;
