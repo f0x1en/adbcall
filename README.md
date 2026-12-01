@@ -14,6 +14,7 @@ mirroring and the Wi-Fi link work; Bluetooth call audio comes next.
 | Calls | call log, call state per SIM, ringing events | dial (pick the SIM), answer, hang up |
 | Contacts | SIM, phone storage, app-synced (read-only) | create, edit, delete on the SIM and in phone storage |
 | Notifications | all apps' notifications, new-notification events, desktop popups | |
+| Battery | level, charging, change events | |
 | SIM | carrier, country, state, network, signal, default SIM for SMS/calls/data | |
 | Phones | several at once, plugged in and out at any time, over USB or Wi-Fi | |
 
@@ -78,29 +79,45 @@ The daemon remembers each address in `$XDG_STATE_HOME/adbcall/wifi` and reconnec
 every 10 seconds when it drops. `adbcall wifi disconnect HOST:PORT` forgets it. A phone on
 USB and Wi-Fi at once counts once; `adbcall devices` shows the other link as `second link`.
 
-## Desktop notifications
+## Desktop
 
-`adbcall watch --desktop` prints events and shows phone notifications and ringing calls as
-desktop notifications through `notify-send`. To start it with Sway:
+Made for Sway with waybar, mako and fuzzel (any notification daemon with actions works).
+
+**Popups.** `adbcall watch --desktop` shows phone notifications, ringing calls and new SMS
+as desktop popups. Clicking a ringing popup answers; clicking an SMS popup opens a fuzzel
+prompt and sends the reply. Decline is the second action: with mako, open it with
+`makoctl menu fuzzel --dmenu`. The phone's own SMS app popup is skipped, so a message
+shows once. Start it with Sway:
 
 ```
 exec adbcall watch --desktop
 ```
 
+**Bar.** `adbcall status --waybar` keeps printing JSON lines for a waybar `custom` module:
+battery and unread SMS as text; model, link, battery and SIMs in the tooltip; classes
+`disconnected`, `charging`, `low` and `unread` for styling. See
+[`contrib/waybar/`](contrib/waybar/). `adbcall status` prints the same once.
+
+**Menu.** `adbcall menu` opens fuzzel with: Send SMS, Call, Answer, Hang up, Wi-Fi: enable,
+Open TUI. Contacts are listed by name; a typed number works too. Bind it in Sway, e.g.
+`bindsym $mod+p exec adbcall menu`, or use it as the waybar click.
+
 ## Terminal UI
 
-`adbcall tui` opens a full-screen view: conversations, call log and contacts in tabs. New
-SMS and ringing calls show up live.
+`adbcall tui` opens a full-screen view: conversations, call log, contacts and the phone's
+notifications in tabs. The top line shows model, link, battery, signal per SIM and unread
+SMS. New SMS, calls and notifications show up live. Your messages are on the right.
 
 | Key | Action |
 |---|---|
-| `1` `2` `3`, `Tab` | Messages, Calls, Contacts |
+| `1` `2` `3` `4`, `Tab` | Messages, Calls, Contacts, Notifications |
 | `j` `k`, arrows | move |
 | `m`, `Enter` | write an SMS to the selected person (`Enter` sends, `Esc` cancels) |
 | `c` | call the selected person |
 | `a` / `e` | answer / end a call |
-| `/` | filter contacts |
+| `/` | filter conversations or contacts |
 | `r` | reload |
+| `?` | list of keys |
 | `q`, `Ctrl+C` | quit |
 
 ## Tests
