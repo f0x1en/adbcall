@@ -57,6 +57,9 @@ enum Cmd {
     Contacts(ContactsCmd),
     /// Notifications on the phone now.
     Notifications,
+    /// Use the phone over Wi-Fi instead of the cable.
+    #[command(subcommand)]
+    Wifi(WifiCmd),
     /// Print new SMS, calls, notifications and phones as they happen.
     Watch {
         /// Also show each event as a desktop notification (needs `notify-send`).
@@ -69,6 +72,29 @@ enum Cmd {
     Completions {
         /// Shell.
         shell: clap_complete::Shell,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WifiCmd {
+    /// Switch a USB phone to Wi-Fi (until it reboots). The cable can go afterwards.
+    Enable,
+    /// Connect to a phone at HOST:PORT; the daemon reconnects it from then on.
+    Connect {
+        /// e.g. 192.168.1.20:5555, or the address under "Wireless debugging" (Android 11+).
+        address: String,
+    },
+    /// Pair with "Wireless debugging" > "Pair device with pairing code" (Android 11+).
+    Pair {
+        /// HOST:PORT shown next to the code.
+        address: String,
+        /// The six-digit code.
+        code: String,
+    },
+    /// Drop a Wi-Fi phone and stop reconnecting it.
+    Disconnect {
+        /// HOST:PORT, as `adbcall devices` shows it.
+        address: String,
     },
 }
 
@@ -387,8 +413,28 @@ impl Ctx<'_> {
                     }
                 }
             }
+            Cmd::Wifi(w) => self.wifi(w, target, term).await?,
             Cmd::Watch { desktop } => self.watch(*desktop, term).await?,
             Cmd::Completions { .. } | Cmd::Tui => unreachable!("handled before connecting"),
+        }
+        Ok(())
+    }
+
+    async fn wifi(&mut self, w: &WifiCmd, target: Value, term: &mut Term<'_>) -> Res {
+        let (method, params) = match w {
+            WifiCmd::Enable => (m::WIFI_ENABLE, target),
+            WifiCmd::Connect { address } => (m::WIFI_CONNECT, json!({ "address": address })),
+            WifiCmd::Pair { address, code } => {
+                (m::WIFI_PAIR, json!({ "address": address, "code": code }))
+            }
+            WifiCmd::Disconnect { address } => (m::WIFI_DISCONNECT, json!({ "address": address })),
+        };
+        let msg: String = self.get(method, params).await?;
+        if !self.json(term, &msg) {
+            let _ = writeln!(term.out, "{msg}");
+            if matches!(w, WifiCmd::Enable) {
+                let _ = writeln!(term.out, "on Wi-Fi now; the cable can be unplugged");
+            }
         }
         Ok(())
     }

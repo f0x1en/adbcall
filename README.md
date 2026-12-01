@@ -3,8 +3,8 @@
 Use your Android phone's SMS, calls, contacts and SIM from your Linux PC, over adb.
 No app on the phone, no root.
 
-Work in progress: the phone layer, the daemon, the CLI, the terminal UI and notification
-mirroring work; Wi-Fi and Bluetooth call audio come next.
+Work in progress: the phone layer, the daemon, the CLI, the terminal UI, notification
+mirroring and the Wi-Fi link work; Bluetooth call audio comes next.
 
 ## What works
 
@@ -15,7 +15,7 @@ mirroring work; Wi-Fi and Bluetooth call audio come next.
 | Contacts | SIM, phone storage, app-synced (read-only) | create, edit, delete on the SIM and in phone storage |
 | Notifications | all apps' notifications, new-notification events, desktop popups | |
 | SIM | carrier, country, state, network, signal, default SIM for SMS/calls/data | |
-| Phones | several at once, plugged in and out at any time | |
+| Phones | several at once, plugged in and out at any time, over USB or Wi-Fi | |
 
 Tested against a Samsung phone with Android 13. System-call codes for Android 9 to 15 come
 from AOSP sources; only Android 13 is verified on a real phone.
@@ -62,6 +62,21 @@ echo '{"jsonrpc":"2.0","id":1,"method":"sims.list"}' | socat - UNIX-CONNECT:$XDG
 
 Methods and events are listed in [`crates/adbcall-proto/src/methods.rs`](crates/adbcall-proto/src/methods.rs)
 and [`events.rs`](crates/adbcall-proto/src/events.rs).
+
+## Wi-Fi
+
+The phone and the PC must be on the same network. Two ways:
+
+- Any Android: plug the phone in once and run `adbcall wifi enable`. Then unplug it. This
+  lasts until the phone reboots.
+- Android 11 and newer: turn on Developer options > Wireless debugging > Pair device with
+  pairing code, then `adbcall wifi pair HOST:PORT CODE` and
+  `adbcall wifi connect HOST:PORT` (the address on the Wireless debugging screen, not the
+  pairing one). Paired phones survive reboots; the adb server finds them again by itself.
+
+The daemon remembers each address in `$XDG_STATE_HOME/adbcall/wifi` and reconnects it
+every 10 seconds when it drops. `adbcall wifi disconnect HOST:PORT` forgets it. A phone on
+USB and Wi-Fi at once counts once; `adbcall devices` shows the other link as `second link`.
 
 ## Desktop notifications
 
