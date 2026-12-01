@@ -11,6 +11,9 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[package.metadata.dist]
+include = ["../../contrib/systemd/adbcalld.service"]
+
 [dependencies]
 adbcall-adb = { version = "0.1.0", path = "../adbcall-adb" }
 adbcall-core = { version = "0.1.0", path = "../adbcall-core", features = ["serde"] }
