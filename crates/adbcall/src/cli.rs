@@ -265,6 +265,7 @@ pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) 
         Ok(client) => {
             Ctx {
                 cli: &cli,
+                socket: socket.clone(),
                 client,
                 style: Style {
                     color: term.color && !cli.json,
@@ -288,6 +289,7 @@ type Res = Result<(), String>;
 
 struct Ctx<'c> {
     cli: &'c Cli,
+    socket: PathBuf,
     client: Client,
     style: Style,
 }
@@ -330,6 +332,12 @@ impl Ctx<'_> {
             );
         }
         self.cli.json
+    }
+
+    /// The phone's default SMS app, if the phone can be reached.
+    async fn sms_app(&mut self) -> Option<String> {
+        let s: m::PhoneStatus = self.get(m::PHONE_STATUS, self.target()).await.ok()?;
+        s.status.sms_app
     }
 
     async fn names(&mut self) -> Result<Names, String> {
@@ -746,6 +754,7 @@ impl Ctx<'_> {
     async fn watch(&mut self, desktop: bool, term: &mut Term<'_>) -> Res {
         let _: bool = self.get(m::EVENTS_SUBSCRIBE, Value::Null).await?;
         let mut names = self.names().await.unwrap_or_default();
+        let mut sms_app = self.sms_app().await;
         if !self.cli.json {
             let _ = writeln!(
                 term.out,
@@ -755,8 +764,8 @@ impl Ctx<'_> {
             );
         }
         while let Some(event) = self.client.next_event().await.map_err(rpc)? {
-            if desktop {
-                show_on_desktop(&event, &names);
+            if desktop && let Some(p) = crate::desktop::popup(&event, &names, sms_app.as_deref()) {
+                crate::desktop::show(p, self.socket.clone());
             }
             if self.json(term, &event.to_notification()) {
                 continue;
@@ -802,6 +811,7 @@ impl Ctx<'_> {
             let _ = writeln!(term.out, "{now} {line}");
             if matches!(event, Event::DeviceAdded { .. }) {
                 names = self.names().await.unwrap_or_default();
+                sms_app = self.sms_app().await;
             }
         }
         Ok(())
@@ -922,38 +932,6 @@ fn ask_yes(term: &mut Term<'_>, question: &str) -> bool {
 }
 
 /// Show an event as a desktop notification through `notify-send`.
-fn show_on_desktop(event: &Event, names: &Names) {
-    // no SmsReceived: the phone's SMS app posts its own notification, which comes through
-    let (app, summary, body) = match event {
-        Event::CallStateChanged {
-            slot,
-            state: CallState::Ringing { number },
-            ..
-        } => (
-            "Phone".to_owned(),
-            format!("SIM {} ringing", slot + 1),
-            number
-                .as_deref()
-                .map_or_else(|| "hidden number".into(), |n| names.of(n)),
-        ),
-        Event::NotificationPosted {
-            notification: n, ..
-        } => (
-            n.package.clone(),
-            n.title.clone().unwrap_or_else(|| n.package.clone()),
-            n.text.clone().unwrap_or_default(),
-        ),
-        _ => return,
-    };
-    // `--` so a text starting with `-` is not read as an option
-    let r = std::process::Command::new("notify-send")
-        .args(["--app-name", &app, "--", &summary, &body])
-        .status();
-    if let Err(e) = r {
-        eprintln!("notify-send failed: {e}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
