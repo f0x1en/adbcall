@@ -19,6 +19,10 @@
 //! | `contacts.edit` | [`ContactEdit`] | `Contact` |
 //! | `contacts.delete` | [`ContactDelete`] | `null` |
 //! | `notifications.list` | [`Target`] | `[Notification]` |
+//! | `wifi.enable` | [`Target`] | `string` (the phone's new `HOST:PORT` serial) |
+//! | `wifi.connect` | [`WifiAddress`] | `string` (adb's message) |
+//! | `wifi.disconnect` | [`WifiAddress`] | `string` (adb's message) |
+//! | `wifi.pair` | [`WifiPair`] | `string` (adb's message) |
 //! | `events.subscribe` | – | `true`; events then arrive as notifications |
 
 use adbcall_core::contacts::{Contact, Store};
@@ -56,6 +60,14 @@ pub const CONTACTS_EDIT: &str = "contacts.edit";
 pub const CONTACTS_DELETE: &str = "contacts.delete";
 /// `notifications.list`
 pub const NOTIFICATIONS_LIST: &str = "notifications.list";
+/// `wifi.enable`
+pub const WIFI_ENABLE: &str = "wifi.enable";
+/// `wifi.connect`
+pub const WIFI_CONNECT: &str = "wifi.connect";
+/// `wifi.disconnect`
+pub const WIFI_DISCONNECT: &str = "wifi.disconnect";
+/// `wifi.pair`
+pub const WIFI_PAIR: &str = "wifi.pair";
 /// `events.subscribe`
 pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
 
@@ -77,6 +89,24 @@ pub struct Target {
     /// adb serial.
     #[serde(default)]
     pub device: Option<String>,
+}
+
+/// `wifi.connect`, `wifi.disconnect`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WifiAddress {
+    /// `HOST:PORT`, e.g. `192.168.1.20:5555`.
+    pub address: String,
+}
+
+/// `wifi.pair`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WifiPair {
+    /// `HOST:PORT` shown next to the pairing code on the phone.
+    pub address: String,
+    /// The six-digit pairing code.
+    pub code: String,
 }
 
 /// A phone and a row limit.

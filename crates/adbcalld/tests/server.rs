@@ -356,6 +356,20 @@ async fn usb_and_wifi_links_to_one_phone_count_once() {
 }
 
 #[tokio::test]
+async fn wifi_methods_need_a_real_adb_server() {
+    let d = daemon(&[]).await;
+    let mut c = Client::connect(&d.socket).await;
+    assert_eq!(
+        error_code(
+            c.call("wifi.connect", json!({"address": "192.0.2.7:5555"}))
+                .await
+        ),
+        code::UNSUPPORTED
+    );
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn unauthorized_phones_are_listed_but_not_used() {
     let d = daemon(&["FAKE0001"]).await;
     let mut c = Client::connect(&d.socket).await;

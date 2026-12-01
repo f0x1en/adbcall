@@ -17,6 +17,11 @@ pub trait Backend: Send + Sync + 'static {
 
     /// A shell on the phone with this serial.
     fn shell(&self, serial: &str) -> Self::Shell;
+
+    /// The adb server, for Wi-Fi connections. `None`: Wi-Fi methods are not supported.
+    fn adb(&self) -> Option<&AdbServer> {
+        None
+    }
 }
 
 /// Phones of a local adb server.
@@ -65,5 +70,9 @@ impl Backend for AdbBackend {
             adb: self.adb.clone(),
             serial: serial.to_owned(),
         }
+    }
+
+    fn adb(&self) -> Option<&AdbServer> {
+        Some(&self.adb)
     }
 }

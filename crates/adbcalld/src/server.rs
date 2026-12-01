@@ -18,8 +18,8 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::backend::Backend;
 use crate::devices::{Devices, Watch};
-use crate::dispatch;
 use crate::watch::pollers;
+use crate::{dispatch, wifi};
 
 /// Run the daemon on `socket` until `shutdown` completes, then remove the socket file.
 /// With `poll`, each ready phone is polled at that interval for new SMS and call changes.
@@ -53,6 +53,9 @@ pub async fn serve<B: Backend>(
             }
         })
     };
+    let keeper = backend
+        .adb()
+        .map(|adb| tokio::spawn(crate::wifi::keep_connected(adb.clone(), devices.clone())));
     tracing::info!(socket = %socket.display(), "listening");
 
     tokio::pin!(shutdown);
@@ -61,7 +64,7 @@ pub async fn serve<B: Backend>(
             () = &mut shutdown => break Ok(()),
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    tokio::spawn(connection(stream, devices.clone(), events.clone()));
+                    tokio::spawn(connection(stream, backend.clone(), devices.clone(), events.clone()));
                 }
                 Err(e) => break Err(e),
             },
@@ -69,6 +72,9 @@ pub async fn serve<B: Backend>(
     };
     tracker.abort();
     updater.abort();
+    if let Some(k) = keeper {
+        k.abort();
+    }
     let _ = std::fs::remove_file(socket);
     tracing::info!("stopped");
     result
@@ -90,13 +96,12 @@ async fn bind(socket: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-async fn connection<S>(
+async fn connection<B: Backend>(
     stream: UnixStream,
-    devices: Arc<Devices<S>>,
+    backend: Arc<B>,
+    devices: Arc<Devices<B::Shell>>,
     events: broadcast::Sender<Event>,
-) where
-    S: adbcall_core::Shell + Send + Sync + 'static,
-{
+) {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let (out, mut out_rx) = mpsc::channel::<Value>(64);
@@ -141,9 +146,13 @@ async fn connection<S>(
             }
             continue;
         }
-        let (devices, out) = (devices.clone(), out.clone());
+        let (backend, devices, out) = (backend.clone(), devices.clone(), out.clone());
         tokio::spawn(async move {
-            let result = dispatch::handle(&devices, &request.method, request.params).await;
+            let result = if request.method.starts_with("wifi.") {
+                wifi::handle(backend.adb(), &devices, &request.method, request.params).await
+            } else {
+                dispatch::handle(&devices, &request.method, request.params).await
+            };
             if let Some(id) = request.id {
                 let r = match result {
                     Ok(v) => Response::ok(Some(id), v),

@@ -173,15 +173,29 @@ impl<S: Shell + Send + Sync + 'static> Devices<S> {
     /// [`code::NO_DEVICE`] if there is none, [`code::AMBIGUOUS_DEVICE`] (with the serials in
     /// `data`) if several are ready and no serial was given.
     pub async fn pick(&self, serial: Option<&str>) -> Result<Arc<Phone<S>>, RpcError> {
+        Ok(self.pick_serial(serial).await?.1)
+    }
+
+    /// Like [`Self::pick`], with the phone's serial.
+    ///
+    /// # Errors
+    /// As [`Self::pick`].
+    pub async fn pick_serial(
+        &self,
+        serial: Option<&str>,
+    ) -> Result<(String, Arc<Phone<S>>), RpcError> {
         let ready = self.ready.read().await;
         if let Some(s) = serial {
-            return ready.get(s).map(|e| e.phone.clone()).ok_or_else(|| {
-                RpcError::new(code::NO_DEVICE, format!("no ready phone with serial {s}"))
-            });
+            return ready
+                .get(s)
+                .map(|e| (s.to_owned(), e.phone.clone()))
+                .ok_or_else(|| {
+                    RpcError::new(code::NO_DEVICE, format!("no ready phone with serial {s}"))
+                });
         }
-        let mut it = ready.values();
+        let mut it = ready.iter();
         match (it.next(), it.next()) {
-            (Some(e), None) => Ok(e.phone.clone()),
+            (Some((s, e)), None) => Ok((s.clone(), e.phone.clone())),
             (None, _) => Err(RpcError::new(code::NO_DEVICE, "no phone connected")),
             (Some(_), Some(_)) => {
                 let mut serials: Vec<&String> = ready.keys().collect();
