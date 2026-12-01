@@ -46,6 +46,12 @@ enum Cmd {
     Info,
     /// SIM cards: carrier, state, network, signal, defaults.
     Sims,
+    /// Battery, unread SMS and link (USB or Wi-Fi).
+    Status {
+        /// Keep printing JSON lines for a waybar `custom` module (`return-type: json`).
+        #[arg(long)]
+        waybar: bool,
+    },
     /// Read and send SMS.
     #[command(subcommand)]
     Sms(SmsCmd),
@@ -237,6 +243,10 @@ pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) 
         );
         return 1;
     };
+    if let Cmd::Status { waybar: true } = cli.cmd {
+        crate::desktop::waybar(&socket, cli.device.as_deref(), &mut term.out).await;
+        return 0;
+    }
     if let Cmd::Tui = cli.cmd {
         let result = if term.interactive {
             crate::tui::run(socket, cli.device.clone()).await
@@ -361,6 +371,7 @@ impl Ctx<'_> {
                     );
                 }
             }
+            Cmd::Status { .. } => self.status(target, term).await?,
             Cmd::Sims => {
                 let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, target).await?;
                 if !self.json(term, &sims) {
@@ -416,6 +427,23 @@ impl Ctx<'_> {
             Cmd::Wifi(w) => self.wifi(w, target, term).await?,
             Cmd::Watch { desktop } => self.watch(*desktop, term).await?,
             Cmd::Completions { .. } | Cmd::Tui => unreachable!("handled before connecting"),
+        }
+        Ok(())
+    }
+
+    async fn status(&mut self, target: Value, term: &mut Term<'_>) -> Res {
+        let s: m::PhoneStatus = self.get(m::PHONE_STATUS, target).await?;
+        if !self.json(term, &s) {
+            let link = if s.link == "wifi" { "Wi-Fi" } else { "USB" };
+            let battery = s.status.battery.map_or_else(String::new, |b| {
+                let charging = if b.charging { " (charging)" } else { "" };
+                format!(", battery {}%{charging}", b.level)
+            });
+            let _ = writeln!(
+                term.out,
+                "{} over {link}{battery}, {} unread SMS",
+                s.serial, s.status.unread_sms
+            );
         }
         Ok(())
     }

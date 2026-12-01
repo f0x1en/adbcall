@@ -1,0 +1,12 @@
+// Add "custom/phone" to modules-right (or left/center), then merge this block.
+{
+  "custom/phone": {
+    "exec": "adbcall status --waybar",
+    "return-type": "json",
+    "restart-interval": 10,
+    "format": "phone {}",
+    "on-click": "adbcall menu",
+    "on-click-right": "kitty -e adbcall tui",
+    "tooltip": true
+  }
+}
