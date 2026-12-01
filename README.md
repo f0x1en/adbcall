@@ -1,10 +1,44 @@
 # adbcall
 
-Use your Android phone's SMS, calls, contacts and SIM from your Linux PC, over adb.
-No app on the phone, no root.
+Text, call and see notifications from your Android phone on your Linux PC, over USB or
+Wi-Fi. Like KDE Connect, but with **no app on the phone and no root**: it talks to the phone
+through adb, which every Android already has.
 
-Work in progress: the phone layer, the daemon, the CLI, the terminal UI, notification
-mirroring and the Wi-Fi link work; Bluetooth call audio comes next.
+![adbcall terminal UI: conversations, a reply, a call answered, notifications](docs/demo.gif)
+
+*Recorded on the built-in demo phone; all names and messages are made up.*
+
+## Try it
+
+Without a phone (a made-up phone that gets messages and calls while you watch):
+
+```sh
+cargo install --path crates/adbcalld --path crates/adbcall
+adbcalld --demo &
+adbcall
+```
+
+With your phone: turn on USB debugging (Settings > About phone > tap "Build number" 7
+times, then Developer options > USB debugging), plug it in, allow the PC, then:
+
+```sh
+adbcalld &      # or the systemd unit below
+adbcall
+```
+
+## Compared with KDE Connect
+
+| | adbcall | KDE Connect |
+|---|---|---|
+| App on the phone | none (USB debugging on) | KDE Connect app |
+| SMS: read, send, reply from a popup | yes | yes |
+| Calls: see ringing, answer, hang up, dial | yes | ringing only (answer on phone) |
+| Call log, contacts (read and edit) | yes | contacts read |
+| Phone notifications on the PC | yes | yes, plus reply in some apps |
+| Battery, signal, unread in the bar | yes (waybar) | yes (tray) |
+| Wi-Fi | yes (adb over Wi-Fi) | yes |
+| Files, clipboard, media control | not yet (screen and clipboard: use [scrcpy](https://github.com/Genymobile/scrcpy)) | yes |
+| Desktop | any; made for Sway (waybar, mako, fuzzel) + a terminal UI | KDE, GNOME via GSConnect |
 
 ## What works
 
@@ -18,7 +52,7 @@ mirroring and the Wi-Fi link work; Bluetooth call audio comes next.
 | SIM | carrier, country, state, network, signal, default SIM for SMS/calls/data | |
 | Phones | several at once, plugged in and out at any time, over USB or Wi-Fi | |
 
-Tested against a Samsung phone with Android 13. System-call codes for Android 9 to 15 come
+Tested on a Samsung phone with Android 13. System-call codes for Android 9 to 15 come
 from AOSP sources; only Android 13 is verified on a real phone.
 
 ## How it works
