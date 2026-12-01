@@ -233,7 +233,10 @@ impl FakePhone {
             id,
             thread_id,
             address: self.store_e164.clone().unwrap_or(to),
-            date: 1_800_000_000_000 + id,
+            // now, like the phone; tests only compare ids
+            date: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
             kind: 4,
             read: true,
             sub_id,

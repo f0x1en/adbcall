@@ -96,14 +96,34 @@ fn futures_ready<T>(f: impl Future<Output = T>) -> T {
 #[derive(Debug)]
 pub struct DemoBackend {
     phone: Arc<FakePhone>,
+    notes: Vec<Note>,
 }
+
+/// (package, title, text, time) of a demo notification.
+type Note = (&'static str, &'static str, &'static str, i64);
 
 impl DemoBackend {
     /// A phone with contacts, chats and a call log, and a script that keeps it busy.
     #[must_use]
     pub fn new() -> Self {
+        let now = now_ms();
+        let notes = vec![
+            (
+                "org.example.mail",
+                "New mail",
+                "Your order has shipped",
+                now - 600_000,
+            ),
+            (
+                "org.example.calendar",
+                "Standup",
+                "in 15 minutes",
+                now - 900_000,
+            ),
+        ];
         Self {
-            phone: Arc::new(phone()),
+            phone: Arc::new(phone(&notes)),
+            notes,
         }
     }
 }
@@ -129,7 +149,7 @@ impl Backend for DemoBackend {
         if tx.send(vec![device]).await.is_err() {
             return;
         }
-        script(self.phone.clone()).await;
+        script(self.phone.clone(), self.notes.clone()).await;
     }
 
     fn shell(&self, _serial: &str) -> DemoShell {
@@ -143,7 +163,7 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn phone() -> FakePhone {
+fn phone(notes: &[Note]) -> FakePhone {
     let mut p = FakePhone::new(Vec::new());
     p.serialno = "DEMOHW01".into();
     let now = now_ms();
@@ -185,28 +205,16 @@ fn phone() -> FakePhone {
             account: "2".into(),
         })
         .collect();
-    *p.notifications.lock().unwrap() = notifications(&[
-        (
-            "org.example.mail",
-            "New mail",
-            "Your order has shipped",
-            now - 600_000,
-        ),
-        (
-            "org.example.calendar",
-            "Standup",
-            "in 15 minutes",
-            now - 900_000,
-        ),
-    ]);
+    *p.notifications.lock().unwrap() = notifications(notes);
     p
 }
 
 /// A "Notification List" dump with these (package, title, text, time) records.
-fn notifications(list: &[(&str, &str, &str, i64)]) -> String {
+fn notifications(list: &[Note]) -> String {
     let mut out = String::from("  Notification List:\n");
     for (i, (pkg, title, text, when)) in list.iter().enumerate() {
-        let key = format!("0|{pkg}|{}|null|10{i:03}", i + 1);
+        // the key must stay the same while the notification exists, as on a phone
+        let key = format!("0|{pkg}|{when}|null|10100");
         let _ = write!(
             out,
             "    NotificationRecord(0x{i:08x}: pkg={pkg} user=UserHandle{{0}} id={} tag=null importance=3 key={key}: Notification(channel=x))\n\
@@ -225,27 +233,13 @@ fn notifications(list: &[(&str, &str, &str, i64)]) -> String {
     out
 }
 
-/// Every 12 s something happens: an SMS, then a call that rings for 10 s, then a
-/// notification, round and round.
-async fn script(phone: Arc<FakePhone>) {
-    let mut extra = vec![
-        (
-            "org.example.mail",
-            "New mail",
-            "Your order has shipped",
-            now_ms() - 600_000,
-        ),
-        (
-            "org.example.calendar",
-            "Standup",
-            "in 15 minutes",
-            now_ms() - 900_000,
-        ),
-    ];
+/// Every 8 s something happens: an SMS, a call that rings for 10 s, a notification,
+/// round and round.
+async fn script(phone: Arc<FakePhone>, mut posted: Vec<Note>) {
     let mut round = 0usize;
     loop {
         round += 1;
-        tokio::time::sleep(Duration::from_secs(12)).await;
+        tokio::time::sleep(Duration::from_secs(8)).await;
         match round % 3 {
             1 => {
                 let (who, body) = INCOMING[(round / 3) % INCOMING.len()];
@@ -264,32 +258,38 @@ async fn script(phone: Arc<FakePhone>) {
                 });
             }
             2 => {
-                let (_, number) = PEOPLE[2];
-                *phone.ringing_number.lock().unwrap() = number.into();
-                phone.call_state.lock().unwrap()[0] = 1;
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                let answered = phone.call_state.lock().unwrap()[0] == 2;
-                if answered {
-                    tokio::time::sleep(Duration::from_secs(8)).await;
-                }
-                phone.call_state.lock().unwrap()[0] = 0;
-                let mut calls = phone.calls.lock().unwrap();
-                let id = calls.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-                calls.push(CallRow {
-                    id,
-                    number: number.into(),
-                    date: now_ms(),
-                    duration: if answered { 8 } else { 0 },
-                    kind: if answered { 1 } else { 3 },
-                    account: "2".into(),
-                });
+                tokio::spawn(ring(phone.clone()));
             }
             _ => {
-                extra.insert(0, ("org.example.chat", "Kian", "sent a photo", now_ms()));
-                *phone.notifications.lock().unwrap() = notifications(&extra);
+                posted.insert(0, ("org.example.chat", "Kian", "sent a photo", now_ms()));
+                posted.truncate(6);
+                *phone.notifications.lock().unwrap() = notifications(&posted);
             }
         }
     }
+}
+
+/// Mom calls: rings for 10 s; if answered, the call lasts 8 s. Then it is in the call log.
+async fn ring(phone: Arc<FakePhone>) {
+    let (_, number) = PEOPLE[2];
+    *phone.ringing_number.lock().unwrap() = number.into();
+    phone.call_state.lock().unwrap()[0] = 1;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let answered = phone.call_state.lock().unwrap()[0] == 2;
+    if answered {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+    }
+    phone.call_state.lock().unwrap()[0] = 0;
+    let mut calls = phone.calls.lock().unwrap();
+    let id = calls.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+    calls.push(CallRow {
+        id,
+        number: number.into(),
+        date: now_ms(),
+        duration: if answered { 8 } else { 0 },
+        kind: if answered { 1 } else { 3 },
+        account: "2".into(),
+    });
 }
 
 #[cfg(test)]

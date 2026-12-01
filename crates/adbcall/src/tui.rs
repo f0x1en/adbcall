@@ -747,18 +747,7 @@ impl App {
             .map(|t| t.chars().count() + 3)
             .sum();
         let room = usize::from(top.width).saturating_sub(tabs_width);
-        let mut header = self.header();
-        if header.chars().count() > room {
-            header = header
-                .split(" · ")
-                .filter(|p| p.contains('%'))
-                .collect::<String>();
-            header = if header.is_empty() || header.chars().count() + 1 > room {
-                String::new()
-            } else {
-                format!("{} ", header.trim_end())
-            };
-        }
+        let header = self.header(room);
         let [tabs, info] = Layout::horizontal([
             Constraint::Min(0),
             Constraint::Length(u16::try_from(header.chars().count()).unwrap_or(0)),
@@ -844,28 +833,42 @@ impl App {
     }
 
     /// `SM-A235F · Wi-Fi · 57% charging · SIM 1 4/4 · 2 unread`, or what is known of it.
-    fn header(&self) -> String {
-        let mut parts = Vec::new();
+    fn header(&self, room: usize) -> String {
+        // (text, keep priority): the lowest goes first when the line does not fit
+        let mut parts: Vec<(String, u8)> = Vec::new();
         if let Some(m) = &self.model {
-            parts.push(m.clone());
+            parts.push((m.clone(), 1));
         }
-        let Some(p) = &self.phone else {
-            return parts.join(" · ");
-        };
-        parts.push(if p.link == "wifi" { "Wi-Fi" } else { "USB" }.into());
-        if let Some(b) = p.status.battery {
-            let charging = if b.charging { " charging" } else { "" };
-            parts.push(format!("{}%{charging}", b.level));
-        }
-        for sim in &self.sims {
-            if let Some(l) = sim.level {
-                parts.push(format!("SIM {} {l}/4", sim.slot + 1));
+        if let Some(p) = &self.phone {
+            parts.push((if p.link == "wifi" { "Wi-Fi" } else { "USB" }.into(), 2));
+            if let Some(b) = p.status.battery {
+                let charging = if b.charging { " charging" } else { "" };
+                parts.push((format!("{}%{charging}", b.level), 4));
+            }
+            for sim in &self.sims {
+                if let Some(l) = sim.level {
+                    parts.push((format!("SIM {} {l}/4", sim.slot + 1), 0));
+                }
+            }
+            if p.status.unread_sms > 0 {
+                parts.push((format!("{} unread", p.status.unread_sms), 3));
             }
         }
-        if p.status.unread_sms > 0 {
-            parts.push(format!("{} unread", p.status.unread_sms));
+        loop {
+            let line: Vec<&str> = parts.iter().map(|(t, _)| t.as_str()).collect();
+            let line = format!("{} ", line.join(" · "));
+            if line.chars().count() <= room || parts.is_empty() {
+                return if parts.is_empty() {
+                    String::new()
+                } else {
+                    line
+                };
+            }
+            let lowest = parts.iter().map(|(_, k)| *k).min().unwrap_or(0);
+            if let Some(i) = parts.iter().rposition(|(_, k)| *k == lowest) {
+                parts.remove(i);
+            }
         }
-        format!("{} ", parts.join(" · "))
     }
 
     /// One line about ringing or active calls, if any.
@@ -1107,9 +1110,9 @@ fn empty(f: &mut Frame, area: Rect, hint: &str) {
 fn draw_help(f: &mut Frame, area: Rect) {
     let lines: Vec<Line> = HELP
         .iter()
-        .map(|(keys, what)| Line::from(vec![format!(" {keys:<14}").bold(), (*what).into()]))
+        .map(|(keys, what)| Line::from(vec![format!(" {keys:<20}").bold(), (*what).into()]))
         .collect();
-    let width = (area.width.saturating_sub(4)).min(64);
+    let width = (area.width.saturating_sub(4)).min(72);
     let height = (u16::try_from(lines.len()).unwrap_or(0) + 2).min(area.height);
     let r = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
@@ -1348,7 +1351,12 @@ mod tests {
                 sms_app: None,
             },
         });
-        assert_eq!(app.header(), "SM-TEST1 · Wi-Fi · 57% charging · 2 unread ");
+        assert_eq!(
+            app.header(usize::MAX),
+            "SM-TEST1 · Wi-Fi · 57% charging · 2 unread "
+        );
+        // not enough room: model, then link go before battery and unread
+        assert_eq!(app.header(26), "57% charging · 2 unread ");
 
         app.threads = vec![
             sms(2, 7, "+15550100", SmsKind::Inbox, "a"),
