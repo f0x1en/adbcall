@@ -15,7 +15,7 @@ env:
 jobs:
   emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -38,5 +38,6 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
+          emulator-boot-timeout: 1200
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: cargo test -p adbcall-core --test emulator -- --ignored --test-threads=1 --nocapture

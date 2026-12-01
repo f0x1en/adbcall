@@ -47,7 +47,8 @@ impl<S: Shell> Phone<S> {
             &format!(
                 "dumpsys battery; echo {SPLIT}; \
                  content query --uri content://sms/inbox --projection _id --where read=0; \
-                 echo {SPLIT}; cmd role get-role-holders android.app.role.SMS"
+                 echo {SPLIT}; cmd role get-role-holders android.app.role.SMS 2>/dev/null \
+                 || settings get secure sms_default_application"
             ),
         )
         .await?;

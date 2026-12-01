@@ -41,14 +41,34 @@ fn emu(serial: &str, args: &[&str]) {
     assert!(ok, "adb emu {args:?} failed");
 }
 
+/// Phone state for a failed CI run: call state, telecom calls, notifications, contacts.
+fn dump(serial: &str) {
+    let script = "dumpsys telephony.registry | grep -E 'Phone Id|mCallState'; \
+        dumpsys telecom | grep -E 'Call id|state|mCallState' | head -30; \
+        dumpsys notification --noredact | grep -A25 adbcall-ci | head -60; \
+        content insert --uri content://com.android.contacts/raw_contacts \
+          --bind account_type:n: --bind account_name:n: --bind sourceid:s:adbcall-dump; \
+        content query --uri content://com.android.contacts/raw_contacts \
+          --projection _id:account_type:sourceid";
+    let out = Command::new("adb")
+        .args(["-s", serial, "shell", script])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+        })
+        .unwrap_or_default();
+    println!("--- phone state ---\n{out}--- end ---");
+}
+
 /// Try `check` every 500 ms for up to 20 s.
-async fn eventually<F: AsyncFnMut() -> bool>(what: &str, mut check: F) {
+async fn eventually<F: AsyncFnMut() -> bool>(serial: &str, what: &str, mut check: F) {
     for _ in 0..40 {
         if check().await {
             return;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    dump(serial);
     panic!("timed out waiting for: {what}");
 }
 
@@ -75,7 +95,7 @@ async fn receives_and_sends_sms() {
     let (phone, serial) = emulator().await;
     let before = phone.newest_sms_id().await.unwrap();
     emu(&serial, &["sms", "send", "5550100", "adbcall ci inbound"]);
-    eventually("the injected SMS", async || {
+    eventually(&serial, "the injected SMS", async || {
         phone
             .sms_received_after(before)
             .await
@@ -103,7 +123,7 @@ async fn receives_and_sends_sms() {
 async fn answers_and_ends_an_incoming_call() {
     let (phone, serial) = emulator().await;
     emu(&serial, &["gsm", "call", "5550111"]);
-    eventually("ringing", async || {
+    eventually(&serial, "ringing", async || {
         matches!(
             phone.call_states().await.unwrap()[0],
             CallState::Ringing { .. }
@@ -111,12 +131,12 @@ async fn answers_and_ends_an_incoming_call() {
     })
     .await;
     phone.answer().await.unwrap();
-    eventually("off-hook after answer", async || {
+    eventually(&serial, "off-hook after answer", async || {
         phone.call_states().await.unwrap()[0] == CallState::OffHook
     })
     .await;
     assert!(phone.hang_up().await.unwrap(), "a call was ended");
-    eventually("idle after hang up", async || {
+    eventually(&serial, "idle after hang up", async || {
         phone.call_states().await.unwrap()[0] == CallState::Idle
     })
     .await;
@@ -130,14 +150,14 @@ async fn answers_and_ends_an_incoming_call() {
 #[tokio::test]
 #[ignore = "needs an Android emulator"]
 async fn dials_and_hangs_up() {
-    let (phone, _) = emulator().await;
+    let (phone, serial) = emulator().await;
     phone.dial("5550122", None).await.unwrap();
-    eventually("off-hook after dial", async || {
+    eventually(&serial, "off-hook after dial", async || {
         phone.call_states().await.unwrap()[0] == CallState::OffHook
     })
     .await;
     assert!(phone.hang_up().await.unwrap());
-    eventually("idle after hang up", async || {
+    eventually(&serial, "idle after hang up", async || {
         phone.call_states().await.unwrap()[0] == CallState::Idle
     })
     .await;
@@ -146,12 +166,18 @@ async fn dials_and_hangs_up() {
 #[tokio::test]
 #[ignore = "needs an Android emulator"]
 async fn phone_contact_round_trip() {
-    let (phone, _) = emulator().await;
+    let (phone, serial) = emulator().await;
     let before = phone.contacts().await.unwrap();
-    let added = phone
+    let added = match phone
         .add_contact(Store::Phone, "adbcall-ci", "+15550199")
         .await
-        .unwrap();
+    {
+        Ok(c) => c,
+        Err(e) => {
+            dump(&serial);
+            panic!("{e}");
+        }
+    };
     let edited = phone
         .edit_contact(&added, "adbcall-ci2", "+15550198")
         .await
@@ -165,6 +191,10 @@ async fn phone_contact_round_trip() {
 #[ignore = "needs an Android emulator"]
 async fn sees_a_posted_notification() {
     let (phone, serial) = emulator().await;
+    if phone.info().sdk < 29 {
+        println!("skipped: no `cmd notification post` before Android 10");
+        return;
+    }
     let ok = Command::new("adb")
         .args([
             "-s",
@@ -181,7 +211,7 @@ async fn sees_a_posted_notification() {
         .status()
         .is_ok_and(|s| s.success());
     assert!(ok, "cmd notification post failed");
-    eventually("the posted notification", async || {
+    eventually(&serial, "the posted notification", async || {
         phone
             .notifications()
             .await

@@ -104,7 +104,12 @@ pub(crate) fn parse_sims(isub: &str, getprop: &str, registry: &str) -> Result<Ve
     let mut sims = Vec::new();
     for entry in active_entries(isub) {
         let f = fields(entry);
-        let get = |k: &str| f.iter().find(|(key, _)| *key == k).map(|(_, v)| v.as_str());
+        // Android 9 writes `id=1, iccId=...`
+        let get = |k: &str| {
+            f.iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.trim_end_matches(','))
+        };
         let bad = || Error::Parse(format!("bad subscription entry {entry:?}"));
         let sub_id: i32 = get("id").and_then(|v| v.parse().ok()).ok_or_else(bad)?;
         let slot: u32 = get("simSlotIndex")
@@ -299,6 +304,14 @@ SubscriptionController:
             parse_sims("defaultSmsSubId=-1\n", "", "").unwrap(),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn reads_android_9_entries() {
+        let isub = " ActiveSubInfoList:\n  {id=1, iccId=8901 simSlotIndex=0 displayName=T-Mobile carrierName=Android nameSource=0 iconTint=-16746133 dataRoaming=0 iconBitmap=android.graphics.Bitmap@726164e mcc 310 mnc 260 isEmbedded false accessRules null cardId=8901}\n";
+        let sims = parse_sims(isub, "", "").unwrap();
+        assert_eq!((sims[0].sub_id, sims[0].slot), (1, 0));
+        assert_eq!(sims[0].carrier, "Android");
     }
 
     #[test]
