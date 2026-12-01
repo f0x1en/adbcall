@@ -55,7 +55,8 @@ adbcall
 | Phones | several at once, plugged in and out at any time, over USB or Wi-Fi | |
 
 Tested on a Samsung phone with Android 13. System-call codes for Android 9 to 15 come
-from AOSP sources; only Android 13 is verified on a real phone.
+from AOSP sources; only Android 13 is verified on a real phone. On Android 9, adb may not
+read SMS (the shell lacks `READ_SMS` there), so the Messages tab stays empty.
 
 ## How it works
 

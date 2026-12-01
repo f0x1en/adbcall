@@ -45,7 +45,9 @@ fn emu(serial: &str, args: &[&str]) {
 fn dump(serial: &str) {
     let script = "dumpsys telephony.registry | grep -E 'Phone Id|mCallState'; \
         dumpsys telecom | grep -E 'Call id=' | head -5; \
-        logcat -d -b main,system,radio | grep -iE 'telecom.*(answer|accept)|acceptRinging|ANSWER' | tail -30";
+        appops get com.android.shell ANSWER_PHONE_CALLS; \
+        dumpsys package com.android.shell | grep -E 'MODIFY_PHONE_STATE|ANSWER_PHONE_CALLS'; \
+        logcat -d -s Telecom | grep -E 'aRC|acceptRinging|answer' | tail -20";
     let out = Command::new("adb")
         .args(["-s", serial, "shell", script])
         .output()
@@ -57,15 +59,22 @@ fn dump(serial: &str) {
 }
 
 /// Try `check` every 500 ms for up to 20 s.
-async fn eventually<F: AsyncFnMut() -> bool>(serial: &str, what: &str, mut check: F) {
+async fn within<F: AsyncFnMut() -> bool>(mut check: F) -> bool {
     for _ in 0..40 {
         if check().await {
-            return;
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    dump(serial);
-    panic!("timed out waiting for: {what}");
+    false
+}
+
+/// [`within`], or dump the phone state and fail.
+async fn eventually<F: AsyncFnMut() -> bool>(serial: &str, what: &str, check: F) {
+    if !within(check).await {
+        dump(serial);
+        panic!("timed out waiting for: {what}");
+    }
 }
 
 #[tokio::test]
@@ -131,10 +140,16 @@ async fn answers_and_ends_an_incoming_call() {
     })
     .await;
     phone.answer().await.unwrap();
-    eventually(&serial, "off-hook after answer", async || {
-        phone.call_states().await.unwrap()[0] == CallState::OffHook
-    })
-    .await;
+    let off_hook = async || phone.call_states().await.unwrap()[0] == CallState::OffHook;
+    if !within(off_hook).await {
+        // does the call key answer where telecom's acceptRingingCall did not?
+        let _ = Command::new("adb")
+            .args(["-s", &serial, "shell", "input", "keyevent", "KEYCODE_CALL"])
+            .status();
+        println!("KEYCODE_CALL answered: {}", within(off_hook).await);
+        dump(&serial);
+        panic!("timed out waiting for: off-hook after answer");
+    }
     assert!(phone.hang_up().await.unwrap(), "a call was ended");
     eventually(&serial, "idle after hang up", async || {
         phone.call_states().await.unwrap()[0] == CallState::Idle

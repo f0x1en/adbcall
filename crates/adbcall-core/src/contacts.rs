@@ -365,9 +365,11 @@ impl<S: Shell> Phone<S> {
                     )));
                 }
                 let data = sh_quote(&format!("{CONTACTS}/data"));
-                // clear the split name parts, or the provider keeps showing the old name
+                // clear the split name parts, or the provider keeps showing the old name;
+                // Android 9 has no null type, and the provider treats "" as empty too
+                let null = if self.info().sdk < 29 { 's' } else { 'n' };
                 let clear: Vec<String> = (2..=6)
-                    .map(|i| bind(&format!("data{i}"), 'n', ""))
+                    .map(|i| bind(&format!("data{i}"), null, ""))
                     .collect();
                 run_ok(
                     self.shell(),
