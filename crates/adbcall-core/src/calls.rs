@@ -267,7 +267,22 @@ impl<S: Shell> Phone<S> {
     /// [`Error::Unsupported`] on an unknown Android version, [`Error::Rejected`] if refused.
     pub async fn answer(&self) -> Result<()> {
         let code = self.telecom()?.accept_ringing_call;
-        self.telecom_call(code).await.map(|_| ())
+        // telephony reports ringing before telecom has screened the call, and telecom
+        // ignores an answer until then; so try again while it still rings (up to ~5 s)
+        for _ in 0..10 {
+            self.telecom_call(code).await?;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let states = self.call_states().await?;
+            if !states
+                .iter()
+                .any(|s| matches!(s, CallState::Ringing { .. }))
+            {
+                return Ok(());
+            }
+        }
+        Err(Error::Rejected(
+            "the call kept ringing after answering".into(),
+        ))
     }
 
     /// End the active or ringing call. Returns whether a call was ended.

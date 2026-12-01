@@ -140,16 +140,10 @@ async fn answers_and_ends_an_incoming_call() {
     })
     .await;
     phone.answer().await.unwrap();
-    let off_hook = async || phone.call_states().await.unwrap()[0] == CallState::OffHook;
-    if !within(off_hook).await {
-        // does the call key answer where telecom's acceptRingingCall did not?
-        let _ = Command::new("adb")
-            .args(["-s", &serial, "shell", "input", "keyevent", "KEYCODE_CALL"])
-            .status();
-        println!("KEYCODE_CALL answered: {}", within(off_hook).await);
-        dump(&serial);
-        panic!("timed out waiting for: off-hook after answer");
-    }
+    eventually(&serial, "off-hook after answer", async || {
+        phone.call_states().await.unwrap()[0] == CallState::OffHook
+    })
+    .await;
     assert!(phone.hang_up().await.unwrap(), "a call was ended");
     eventually(&serial, "idle after hang up", async || {
         phone.call_states().await.unwrap()[0] == CallState::Idle

@@ -23,6 +23,8 @@ jobs:
     name: Android API ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4
+      - name: Free disk space (API 33+ images need more than the runner has free)
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL && df -h /
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
