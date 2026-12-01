@@ -4,6 +4,7 @@ pub mod calls;
 pub mod contacts;
 pub mod content;
 mod error;
+pub mod files;
 mod info;
 pub mod notifications;
 mod number;

@@ -69,6 +69,11 @@ enum Cmd {
         #[arg(required = true)]
         items: Vec<String>,
     },
+    /// Copy new camera photos and videos from the phone (already copied ones are skipped).
+    Photos {
+        /// Folder to copy into [default: ~/Pictures/Phone].
+        dir: Option<PathBuf>,
+    },
     /// Use the phone over Wi-Fi instead of the cable.
     #[command(subcommand)]
     Wifi(WifiCmd),
@@ -451,6 +456,7 @@ impl Ctx<'_> {
             }
             Cmd::Wifi(w) => self.wifi(w, target, term).await?,
             Cmd::Send { items } => self.send(items, term).await?,
+            Cmd::Photos { dir } => self.photos(dir.as_deref(), term).await?,
             Cmd::Watch { desktop } => self.watch(*desktop, term).await?,
             Cmd::Completions { .. } | Cmd::Tui | Cmd::Menu => {
                 unreachable!("handled before connecting")
@@ -485,6 +491,36 @@ impl Ctx<'_> {
             let _ = std::process::Command::new("notify-send")
                 .args(["--app-name", "adbcall", "--", "Phone", &done.join("\n")])
                 .status();
+        }
+        Ok(())
+    }
+
+    async fn photos(&mut self, dir: Option<&std::path::Path>, term: &mut Term<'_>) -> Res {
+        let dir = match dir {
+            Some(d) => std::path::absolute(d).map_err(|e| e.to_string())?,
+            None => std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join("Pictures/Phone"))
+                .ok_or("HOME is not set; pass a folder")?,
+        };
+        if !self.cli.json {
+            let _ = writeln!(term.out, "copying new photos to {} ...", dir.display());
+        }
+        let r: m::PhotosReport = self
+            .get(
+                m::PHOTOS_PULL,
+                self.with_device(json!({ "dir": dir.to_string_lossy() })),
+            )
+            .await?;
+        if !self.json(term, &r) {
+            for name in &r.copied {
+                let _ = writeln!(term.out, "  {name}");
+            }
+            let _ = writeln!(
+                term.out,
+                "{} copied, {} already there",
+                r.copied.len(),
+                r.skipped
+            );
         }
         Ok(())
     }

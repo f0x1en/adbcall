@@ -144,6 +144,10 @@ phone. For a file manager's "Open with" menu, install
 [`contrib/adbcall-send.desktop`](contrib/adbcall-send.desktop) to
 `~/.local/share/applications/`; it shows a popup when done.
 
+**Photos.** `adbcall photos [DIR]` copies new camera photos and videos from the phone to
+`DIR` (default `~/Pictures/Phone`). Files already there with the same name and size are
+skipped, so running it again copies only new ones.
+
 ## Terminal UI
 
 Run `adbcall` with nothing after it (or `adbcall tui`): conversations, call log, contacts

@@ -146,6 +146,23 @@ impl AdbServer {
         crate::sync::send(&mut stream, data, remote, mode, mtime).await
     }
 
+    /// Copy the device file `remote` into `out`, as `adb pull` does. Returns the number of
+    /// bytes copied.
+    ///
+    /// # Errors
+    /// [`Error::Server`] with the device's message if the file cannot be read.
+    pub async fn pull(
+        &self,
+        serial: &str,
+        remote: &str,
+        out: &mut (impl tokio::io::AsyncWrite + Unpin),
+    ) -> Result<u64> {
+        let mut stream = self.connect().await?;
+        wire::request(&mut stream, &format!("host:transport:{serial}")).await?;
+        wire::request(&mut stream, "sync:").await?;
+        crate::sync::recv(&mut stream, remote, out).await
+    }
+
     /// Run `command` on the device with the shell v2 protocol (separate stdout, stderr and
     /// a real exit code). The command runs in `sh` on the phone, without a terminal.
     ///

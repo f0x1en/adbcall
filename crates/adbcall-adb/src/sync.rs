@@ -71,6 +71,49 @@ where
     Ok(total)
 }
 
+/// Copy the device file `remote` into `out` on a stream that already switched to `sync:`.
+pub(crate) async fn recv<S, W>(stream: &mut S, remote: &str, out: &mut W) -> Result<u64>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    header(stream, b"RECV", len(remote.len())?).await?;
+    stream.write_all(remote.as_bytes()).await?;
+    stream.flush().await?;
+    let mut total = 0u64;
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        let mut id = [0u8; 4];
+        stream.read_exact(&mut id).await?;
+        let n = stream.read_u32_le().await? as usize;
+        match &id {
+            b"DATA" => {
+                if n > CHUNK {
+                    return Err(Error::Protocol(format!("sync chunk of {n} bytes")));
+                }
+                stream.read_exact(&mut buf[..n]).await?;
+                out.write_all(&buf[..n]).await?;
+                total += n as u64;
+            }
+            b"DONE" => break,
+            b"FAIL" => {
+                let mut msg = vec![0u8; n];
+                stream.read_exact(&mut msg).await?;
+                return Err(Error::Server(String::from_utf8_lossy(&msg).into_owned()));
+            }
+            other => {
+                return Err(Error::Protocol(format!(
+                    "unexpected sync reply {:?}",
+                    String::from_utf8_lossy(other)
+                )));
+            }
+        }
+    }
+    out.flush().await?;
+    let _ = header(stream, b"QUIT", 0).await;
+    Ok(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +147,27 @@ mod tests {
         assert_eq!(got[0].1, b"/sdcard/Download/a.bin,420");
         assert_eq!(got[1].1.len(), CHUNK);
         assert_eq!(got[2].1.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn receives_data_chunks_until_done() {
+        let (mut client, mut device) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let mut req = [0u8; 8 + 7];
+            device.read_exact(&mut req).await.unwrap();
+            assert_eq!(&req[..4], b"RECV");
+            assert_eq!(&req[8..], b"/a/file");
+            for part in [&b"hello "[..], &b"world"[..]] {
+                device.write_all(b"DATA").await.unwrap();
+                let n = u32::try_from(part.len()).unwrap();
+                device.write_all(&n.to_le_bytes()).await.unwrap();
+                device.write_all(part).await.unwrap();
+            }
+            device.write_all(b"DONE\0\0\0\0").await.unwrap();
+        });
+        let mut out = Vec::new();
+        let n = recv(&mut client, "/a/file", &mut out).await.unwrap();
+        assert_eq!((n, out.as_slice()), (11, &b"hello world"[..]));
     }
 
     #[tokio::test]

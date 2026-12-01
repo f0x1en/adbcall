@@ -25,6 +25,7 @@
 //! | `wifi.disconnect` | [`WifiAddress`] | `string` (adb's message) |
 //! | `wifi.pair` | [`WifiPair`] | `string` (adb's message) |
 //! | `files.send` | [`FileSend`] | `string` (path on the phone) |
+//! | `photos.pull` | [`PhotosPull`] | [`PhotosReport`] |
 //! | `url.open` | [`UrlOpen`] | `null` |
 //! | `events.subscribe` | – | `true`; events then arrive as notifications |
 
@@ -76,6 +77,8 @@ pub const WIFI_DISCONNECT: &str = "wifi.disconnect";
 pub const WIFI_PAIR: &str = "wifi.pair";
 /// `files.send`
 pub const FILES_SEND: &str = "files.send";
+/// `photos.pull`
+pub const PHOTOS_PULL: &str = "photos.pull";
 /// `url.open`
 pub const URL_OPEN: &str = "url.open";
 /// `events.subscribe`
@@ -130,6 +133,26 @@ pub struct FileSend {
     pub device: Option<String>,
     /// Absolute path of the file on this PC.
     pub path: String,
+}
+
+/// `photos.pull`: copy new camera photos and videos to a folder on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhotosPull {
+    /// adb serial.
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Absolute folder on this PC; created if missing.
+    pub dir: String,
+}
+
+/// `photos.pull` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotosReport {
+    /// File names copied this time.
+    pub copied: Vec<String>,
+    /// Files already in the folder with the same size.
+    pub skipped: usize,
 }
 
 /// `url.open`: open a link on the phone.

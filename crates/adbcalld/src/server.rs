@@ -152,6 +152,8 @@ async fn connection<B: Backend>(
                 wifi::handle(backend.adb(), &devices, &request.method, request.params).await
             } else if request.method == adbcall_proto::methods::FILES_SEND {
                 crate::files::send(backend.adb(), &devices, request.params).await
+            } else if request.method == adbcall_proto::methods::PHOTOS_PULL {
+                crate::files::pull_photos(backend.adb(), &devices, request.params).await
             } else {
                 dispatch::handle(&devices, &request.method, request.params).await
             };
