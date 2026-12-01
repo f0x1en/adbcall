@@ -156,17 +156,19 @@ async fn answers_and_ends_an_incoming_call() {
         phone.call_states().await.unwrap()[0] == CallState::Idle
     })
     .await;
-    let calls = match phone.calls(5).await {
-        Err(adbcall_core::Error::Provider { message, .. }) if message.contains("READ_CALL_LOG") => {
-            println!("call log skipped: this Android does not let the adb shell read it");
-            return;
+    // the phone writes the call log a moment after the call ends
+    eventually(&serial, "the call in the call log", async || {
+        match phone.calls(5).await {
+            Err(adbcall_core::Error::Provider { message, .. })
+                if message.contains("READ_CALL_LOG") =>
+            {
+                println!("call log skipped: this Android does not let the adb shell read it");
+                true
+            }
+            other => other.unwrap().iter().any(|c| c.number.ends_with("5550111")),
         }
-        other => other.unwrap(),
-    };
-    assert!(
-        calls.iter().any(|c| c.number.ends_with("5550111")),
-        "{calls:?}"
-    );
+    })
+    .await;
 }
 
 #[tokio::test]

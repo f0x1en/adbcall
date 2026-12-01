@@ -140,14 +140,27 @@ pub(crate) fn parse_sims(isub: &str, getprop: &str, registry: &str) -> Result<Ve
     Ok(sims)
 }
 
-/// Entries of the `ActiveSubInfoList:` section (the history below it repeats old states).
+/// Entries of the active SIM section (the history below it repeats old states):
+/// `ActiveSubInfoList:` with `{id=...}` lines up to Android 13, `Active subscriptions:` with
+/// `[SubscriptionInfoInternal: id=...]` lines from Android 14.
 fn active_entries(isub: &str) -> Vec<&str> {
-    isub.lines()
+    let old = isub
+        .lines()
         .skip_while(|l| l.trim() != "ActiveSubInfoList:")
         .skip(1)
         .take_while(|l| !l.starts_with("+++"))
-        .filter_map(|l| l.trim().strip_prefix('{')?.strip_suffix('}'))
-        .collect()
+        .filter_map(|l| l.trim().strip_prefix('{')?.strip_suffix('}'));
+    let new = isub
+        .lines()
+        .skip_while(|l| l.trim() != "Active subscriptions:")
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("[SubscriptionInfoInternal: ")?
+                .strip_suffix(']')
+        });
+    old.chain(new).collect()
 }
 
 /// Split `id=2 iccId=X displayName=Vodafone UK carrierName=...` into pairs. A word without
@@ -304,6 +317,18 @@ SubscriptionController:
             parse_sims("defaultSmsSubId=-1\n", "", "").unwrap(),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn reads_android_15_entries() {
+        let isub = "defaultSmsSubId=1\n\nActive subscriptions:\n  [SubscriptionInfoInternal: id=1 iccId=8986 simSlotIndex=0 portIndex=0 carrierId=1 displayName=T-Mobile carrierName=T-Mobile mcc=310 mnc=260 countryIso=us]\n\nAll subscriptions:\n  [SubscriptionInfoInternal: id=9 simSlotIndex=-1]\n";
+        let sims = parse_sims(isub, "", "").unwrap();
+        assert_eq!(sims.len(), 1);
+        assert_eq!(
+            (sims[0].sub_id, sims[0].slot, sims[0].default_sms),
+            (1, 0, true)
+        );
+        assert_eq!(sims[0].country, "us");
     }
 
     #[test]
