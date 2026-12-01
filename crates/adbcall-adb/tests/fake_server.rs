@@ -59,10 +59,25 @@ async fn serve(mut sock: TcpStream) {
                 .unwrap();
             return;
         }
+        "host:connect:192.0.2.7:5555" => reply("connected to 192.0.2.7:5555"),
+        "host:connect:192.0.2.8:5555" => reply("failed to connect to 192.0.2.8:5555"),
+        "host:disconnect:192.0.2.7:5555" => reply("disconnected 192.0.2.7:5555"),
+        "host:pair:123456:192.0.2.7:37000" => {
+            reply("Successfully paired to 192.0.2.7:37000 [guid=adb-FAKE]")
+        }
+        "host:pair:000000:192.0.2.7:37000" => {
+            reply("Failed: Wrong password or connection was dropped.")
+        }
         "host:transport:FAKE0001" => {
             sock.write_all(b"OKAY").await.unwrap();
             let cmd = read_request(&mut sock).await.unwrap();
             sock.write_all(b"OKAY").await.unwrap();
+            if cmd == "tcpip:5555" {
+                sock.write_all(b"restarting in TCP mode port: 5555\n")
+                    .await
+                    .unwrap();
+                return;
+            }
             assert_eq!(cmd, "shell,v2,raw:echo hi; echo err >&2; exit 3");
             // stdout split over two writes, like a real slow command
             for chunk in [
@@ -155,6 +170,31 @@ async fn tracks_unplug_and_replug() {
     assert_eq!(back[0].transport_id, Some(8));
     // the fake server closes the stream after its script: the tracker reports it
     assert!(matches!(tracker.next().await, Err(Error::Io(_))));
+}
+
+#[tokio::test]
+async fn connects_disconnects_and_pairs_over_the_network() {
+    let adb = fake_adb().await;
+    assert_eq!(
+        adb.connect_device("192.0.2.7:5555").await.unwrap(),
+        "connected to 192.0.2.7:5555"
+    );
+    assert!(matches!(
+        adb.connect_device("192.0.2.8:5555").await,
+        Err(Error::Server(m)) if m.starts_with("failed to connect")
+    ));
+    adb.disconnect_device("192.0.2.7:5555").await.unwrap();
+    adb.pair("192.0.2.7:37000", "123456").await.unwrap();
+    assert!(matches!(
+        adb.pair("192.0.2.7:37000", "000000").await,
+        Err(Error::Server(m)) if m.starts_with("Failed")
+    ));
+}
+
+#[tokio::test]
+async fn switches_a_phone_to_tcpip() {
+    let msg = fake_adb().await.tcpip(SERIAL, 5555).await.unwrap();
+    assert_eq!(msg, "restarting in TCP mode port: 5555");
 }
 
 #[tokio::test]

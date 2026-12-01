@@ -69,6 +69,51 @@ impl AdbServer {
             .collect())
     }
 
+    /// Connect the server to a phone over the network (`HOST:PORT`), as `adb connect` does.
+    /// Returns adb's message, e.g. `connected to 192.168.1.20:5555`.
+    ///
+    /// # Errors
+    /// [`Error::Server`] with adb's message if the connection failed.
+    pub async fn connect_device(&self, addr: &str) -> Result<String> {
+        check_reply(self.host_query(&format!("host:connect:{addr}")).await?)
+    }
+
+    /// Drop a network connection to a phone, as `adb disconnect` does.
+    ///
+    /// # Errors
+    /// [`Error::Server`] if the server has no such connection.
+    pub async fn disconnect_device(&self, addr: &str) -> Result<String> {
+        check_reply(self.host_query(&format!("host:disconnect:{addr}")).await?)
+    }
+
+    /// Pair with a phone's wireless debugging (Android 11+), as `adb pair` does. `addr` is
+    /// the `HOST:PORT` shown next to the pairing code on the phone.
+    ///
+    /// # Errors
+    /// [`Error::Server`] with adb's message if pairing failed (wrong code, port expired).
+    pub async fn pair(&self, addr: &str, code: &str) -> Result<String> {
+        check_reply(self.host_query(&format!("host:pair:{code}:{addr}")).await?)
+    }
+
+    /// Make the phone's adb daemon listen on TCP `port`, as `adb tcpip` does. The phone's
+    /// USB connection drops for a moment while adbd restarts. Lasts until the phone reboots.
+    ///
+    /// # Errors
+    /// [`Error::Server`] if no device has this serial.
+    pub async fn tcpip(&self, serial: &str, port: u16) -> Result<String> {
+        let mut stream = self.connect().await?;
+        wire::request(&mut stream, &format!("host:transport:{serial}")).await?;
+        wire::request(&mut stream, &format!("tcpip:{port}")).await?;
+        let mut out = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut out).await?;
+        let text = String::from_utf8_lossy(&out).trim().to_owned();
+        if text.starts_with("restarting") {
+            Ok(text)
+        } else {
+            Err(Error::Server(text))
+        }
+    }
+
     /// Start watching devices. The tracker yields the full device list now and after every
     /// change (plugged in, unplugged, authorized, ...).
     ///
@@ -98,6 +143,20 @@ impl AdbServer {
         wire::request(&mut stream, &format!("host:transport:{serial}")).await?;
         wire::request(&mut stream, &format!("shell,v2,raw:{command}")).await?;
         read_output(&mut stream).await
+    }
+}
+
+/// adb answers `connect`, `disconnect` and `pair` with `OKAY` even when they fail; the
+/// message tells.
+fn check_reply(text: String) -> Result<String> {
+    let lower = text.to_ascii_lowercase();
+    if ["failed", "cannot", "unable", "error", "no such"]
+        .iter()
+        .any(|w| lower.starts_with(w))
+    {
+        Err(Error::Server(text))
+    } else {
+        Ok(text)
     }
 }
 
