@@ -27,6 +27,15 @@ impl<S: Shell> Phone<S> {
         &self.info
     }
 
+    /// The phone's IPv4 address on Wi-Fi (`wlan0`), or `None` when Wi-Fi is off.
+    ///
+    /// # Errors
+    /// [`Error::Adb`] if the phone is unreachable.
+    pub async fn wifi_ip(&self) -> Result<Option<String>> {
+        let out = self.shell.run("ip -f inet addr show wlan0").await?;
+        Ok(parse_inet(&out.stdout_lossy()))
+    }
+
     /// The shell this phone is reached through.
     #[must_use]
     pub fn shell(&self) -> &S {
@@ -71,6 +80,14 @@ impl<S: Shell> Phone<S> {
 }
 
 /// Run `command` and return stdout; a non-zero exit is an error.
+/// First `inet A.B.C.D/NN` address in `ip addr` output.
+fn parse_inet(ip_addr: &str) -> Option<String> {
+    ip_addr.lines().find_map(|l| {
+        let addr = l.trim_start().strip_prefix("inet ")?;
+        Some(addr.split(['/', ' ']).next()?.to_owned())
+    })
+}
+
 pub(crate) async fn run_ok<S: Shell>(shell: &S, command: &str) -> Result<String> {
     let out = shell.run(command).await?;
     if out.success() {
@@ -81,5 +98,17 @@ pub(crate) async fn run_ok<S: Shell>(shell: &S, command: &str) -> Result<String>
             exit_code: out.exit_code,
             stderr: out.stderr_lossy().trim().to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_inet;
+
+    #[test]
+    fn reads_the_wifi_address_or_none() {
+        let out = "47: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 3000\n    inet 192.0.2.7/24 brd 192.0.2.255 scope global wlan0\n       valid_lft forever preferred_lft forever\n";
+        assert_eq!(parse_inet(out).as_deref(), Some("192.0.2.7"));
+        assert_eq!(parse_inet(""), None);
     }
 }

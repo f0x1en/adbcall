@@ -94,13 +94,17 @@ async fn daemon(serials: &[&str]) -> Daemon {
 }
 
 async fn daemon_polling(serials: &[&str], poll: Option<Duration>) -> Daemon {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("adbcall.sock");
-    let (devices, rx) = mpsc::channel(8);
-    let phones: HashMap<String, Arc<FakePhone>> = serials
+    let phones = serials
         .iter()
         .map(|s| ((*s).to_owned(), Arc::new(FakePhone::new(inbox()))))
         .collect();
+    daemon_with(phones, poll).await
+}
+
+async fn daemon_with(phones: HashMap<String, Arc<FakePhone>>, poll: Option<Duration>) -> Daemon {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("adbcall.sock");
+    let (devices, rx) = mpsc::channel(8);
     let backend = Arc::new(FakeBackend {
         phones: phones.clone(),
         lists: Mutex::new(Some(rx)),
@@ -308,6 +312,46 @@ async fn two_phones_need_a_serial() {
         error_code(c.call("sms.list", json!({"device": "NOPE"})).await),
         code::NO_DEVICE
     );
+    d.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn usb_and_wifi_links_to_one_phone_count_once() {
+    let mut phone = FakePhone::new(inbox());
+    phone.serialno = "HWFAKE01".into();
+    let phone = Arc::new(phone);
+    let phones = HashMap::from([
+        ("FAKE0001".to_owned(), phone.clone()),
+        ("192.0.2.7:5555".to_owned(), phone),
+    ]);
+    let d = daemon_with(phones, None).await;
+    let mut c = Client::connect(&d.socket).await;
+    c.call("events.subscribe", Value::Null).await;
+    let usb = device("FAKE0001", DeviceState::Device);
+    let wifi = device("192.0.2.7:5555", DeviceState::Device);
+    d.devices.send(vec![usb, wifi]).await.unwrap();
+    // sorted first, wins
+    assert!(
+        matches!(c.event().await, Event::DeviceAdded { serial, .. } if serial == "192.0.2.7:5555")
+    );
+    // one phone: no serial needed
+    assert!(c.call("sms.list", json!({})).await.into_result().is_ok());
+    let list = c
+        .call("devices.list", Value::Null)
+        .await
+        .into_result()
+        .unwrap();
+    assert_eq!(list[0]["state"], "second link");
+
+    // Wi-Fi drops: the USB link takes over
+    d.devices
+        .send(vec![device("FAKE0001", DeviceState::Device)])
+        .await
+        .unwrap();
+    assert!(
+        matches!(c.event().await, Event::DeviceRemoved { serial } if serial == "192.0.2.7:5555")
+    );
+    assert!(matches!(c.event().await, Event::DeviceAdded { serial, .. } if serial == "FAKE0001"));
     d.stop().await.unwrap();
 }
 

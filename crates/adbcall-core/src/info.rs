@@ -18,6 +18,9 @@ pub struct DeviceInfo {
     pub manufacturer: String,
     /// Model, e.g. `SM-A235F`.
     pub model: String,
+    /// Hardware serial (`ro.serialno`), the same over USB and Wi-Fi. Empty if hidden.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub hw_serial: String,
 }
 
 /// One active SIM.
@@ -65,6 +68,7 @@ pub(crate) fn parse_device(getprop: &str) -> Result<DeviceInfo> {
         release: get("ro.build.version.release"),
         manufacturer: get("ro.product.manufacturer").to_lowercase(),
         model: get("ro.product.model"),
+        hw_serial: get("ro.serialno"),
     })
 }
 
@@ -223,6 +227,7 @@ mod tests {
 [ro.build.version.sdk]: [33]
 [ro.product.manufacturer]: [samsung]
 [ro.product.model]: [SM-TEST1]
+[ro.serialno]: [HWFAKE01]
 ";
 
     const ISUB: &str = "\
@@ -260,6 +265,7 @@ SubscriptionController:
                 release: "13".into(),
                 manufacturer: "samsung".into(),
                 model: "SM-TEST1".into(),
+                hw_serial: "HWFAKE01".into(),
             }
         );
         assert!(matches!(parse_device("[x]: [y]\n"), Err(Error::Parse(_))));

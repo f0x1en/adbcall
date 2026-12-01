@@ -39,6 +39,9 @@ pub type Watch<S> = Arc<dyn Fn(String, Arc<Phone<S>>) -> Vec<AbortHandle> + Send
 pub struct Devices<S> {
     known: RwLock<Vec<DeviceSummary>>,
     ready: RwLock<HashMap<String, Entry<S>>>,
+    /// Usable serials that are a second link (USB and Wi-Fi) to a ready phone: serial →
+    /// hardware serial. Used again when the other link goes away.
+    twins: RwLock<HashMap<String, String>>,
     events: broadcast::Sender<Event>,
     watch: Watch<S>,
 }
@@ -56,6 +59,7 @@ impl<S: Shell + Send + Sync + 'static> Devices<S> {
         Self {
             known: RwLock::new(Vec::new()),
             ready: RwLock::new(HashMap::new()),
+            twins: RwLock::new(HashMap::new()),
             events,
             watch,
         }
@@ -94,12 +98,32 @@ impl<S: Shell + Send + Sync + 'static> Devices<S> {
             let _ = self.events.send(Event::DeviceRemoved { serial });
         }
 
+        self.twins
+            .write()
+            .await
+            .retain(|s, _| usable.contains_key(s.as_str()));
+        let mut usable: Vec<(&str, &Device)> = usable.into_iter().collect();
+        usable.sort_unstable_by_key(|(s, _)| *s); // stable choice when two links appear at once
         for (serial, dev) in usable {
             if self.ready.read().await.contains_key(serial) {
                 continue;
             }
+            if let Some(hw) = self.twins.read().await.get(serial)
+                && self.ready_hw(hw).await.is_some()
+            {
+                continue;
+            }
             match connect(backend, serial).await {
                 Ok(phone) => {
+                    let hw = phone.info().hw_serial.clone();
+                    if !hw.is_empty()
+                        && let Some(other) = self.ready_hw(&hw).await
+                    {
+                        tracing::info!(serial, other, "second link to a ready phone, kept aside");
+                        self.twins.write().await.insert(serial.to_owned(), hw);
+                        continue;
+                    }
+                    self.twins.write().await.remove(serial);
                     let phone = Arc::new(phone);
                     tracing::info!(serial, sdk = phone.info().sdk, "phone ready");
                     let tasks = (self.watch)(serial.to_owned(), phone.clone());
@@ -119,6 +143,23 @@ impl<S: Shell + Send + Sync + 'static> Devices<S> {
                 Err(e) => tracing::warn!(serial, error = %e, "phone not usable"),
             }
         }
+
+        let twins = self.twins.read().await;
+        for d in self.known.write().await.iter_mut() {
+            if twins.contains_key(&d.serial) {
+                d.state = "second link".into();
+            }
+        }
+    }
+
+    /// Serial of the ready phone with this hardware serial.
+    async fn ready_hw(&self, hw: &str) -> Option<String> {
+        self.ready
+            .read()
+            .await
+            .iter()
+            .find(|(_, e)| e.phone.info().hw_serial == hw)
+            .map(|(s, _)| s.clone())
     }
 
     /// Every phone adb reports, in any state.

@@ -68,6 +68,8 @@ pub struct FakePhone {
     pub connects: bool,
     /// SIM contacts: (`adn_index`, name, number).
     pub sim_contacts: Mutex<Vec<(u32, String, String)>>,
+    /// `ro.serialno`; empty = not reported.
+    pub serialno: String,
 }
 
 pub const OK_PARCEL: &str = "Result: Parcel(00000000    '....')\n";
@@ -90,6 +92,7 @@ impl FakePhone {
             dialed: Mutex::new(Vec::new()),
             connects: true,
             sim_contacts: Mutex::new(Vec::new()),
+            serialno: String::new(),
         }
     }
 
@@ -182,8 +185,9 @@ impl FakePhone {
         format!(
             "[gsm.network.type]: [LTE,LTE]\n[gsm.sim.state]: [LOADED,LOADED]\n\
              [ro.build.version.release]: [13]\n[ro.build.version.sdk]: [{}]\n\
-             [ro.product.manufacturer]: [samsung]\n[ro.product.model]: [SM-TEST1]\n",
-            self.sdk
+             [ro.product.manufacturer]: [samsung]\n[ro.product.model]: [SM-TEST1]\n\
+             [ro.serialno]: [{}]\n",
+            self.sdk, self.serialno
         )
     }
 
