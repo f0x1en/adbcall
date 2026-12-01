@@ -72,7 +72,7 @@ enum Cmd {
         #[arg(long)]
         desktop: bool,
     },
-    /// Full-screen view: conversations, call log and contacts, updated live.
+    /// Full-screen view: conversations, calls, contacts, notifications (also plain `adbcall`).
     Tui,
     /// A fuzzel menu: send SMS, call, answer, hang up, Wi-Fi, open the TUI.
     Menu,
@@ -220,6 +220,11 @@ impl std::fmt::Debug for Term<'_> {
 
 /// Run `adbcall` with `args`; returns the exit code (0 ok, 1 failed, 2 bad usage).
 pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) -> i32 {
+    let mut args: Vec<OsString> = args.into_iter().collect();
+    // plain `adbcall` on a terminal opens the full-screen view
+    if args.len() == 1 && term.interactive {
+        args.push("tui".into());
+    }
     let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
         Err(e) => {
@@ -912,7 +917,7 @@ fn slot_index(sim: Option<u32>) -> Result<Option<u32>, String> {
     }
 }
 
-fn looks_like_number(s: &str) -> bool {
+pub(crate) fn looks_like_number(s: &str) -> bool {
     let s = s.trim();
     !s.is_empty()
         && s.chars().any(|c| c.is_ascii_digit())

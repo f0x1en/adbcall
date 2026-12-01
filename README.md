@@ -104,21 +104,22 @@ Open TUI. Contacts are listed by name; a typed number works too. Bind it in Sway
 
 ## Terminal UI
 
-`adbcall tui` opens a full-screen view: conversations, call log, contacts and the phone's
-notifications in tabs. The top line shows model, link, battery, signal per SIM and unread
-SMS. New SMS, calls and notifications show up live. Your messages are on the right.
+Run `adbcall` with nothing after it (or `adbcall tui`): conversations, call log, contacts
+and the phone's notifications in tabs. The top line shows model, link, battery, signal per
+SIM and unread SMS; tabs show unread and notification counts. Everything updates live.
+The mouse works: click a tab or a row, click a row again to act on it, scroll lists and
+chats with the wheel.
 
 | Key | Action |
 |---|---|
-| `1` `2` `3` `4`, `Tab` | Messages, Calls, Contacts, Notifications |
-| `j` `k`, arrows | move |
-| `m`, `Enter` | write an SMS to the selected person (`Enter` sends, `Esc` cancels) |
+| `Enter` | the obvious thing: reply (Messages), call back (Calls), write (Contacts) |
+| `n` | new message: type a name or number, `Enter` to write |
 | `c` | call the selected person |
 | `a` / `e` | answer / end a call |
-| `/` | filter conversations or contacts |
-| `r` | reload |
-| `?` | list of keys |
-| `q`, `Ctrl+C` | quit |
+| `/` | search the list on any tab (`Esc` clears) |
+| `1`–`4`, `Tab` | switch tabs |
+| `?` | all keys |
+| `q` | quit |
 
 ## Tests
 

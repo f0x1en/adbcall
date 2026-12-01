@@ -8,24 +8,27 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use adbcall_core::calls::{Call, CallState};
+use adbcall_core::calls::{Call, CallKind, CallState};
 use adbcall_core::contacts::Contact;
 use adbcall_core::notifications::Notification;
 use adbcall_core::sms::{SendReport, SendStatus, Sms, SmsKind};
 use adbcall_core::{DeviceInfo, Number, SimSlot};
 use adbcall_proto::events::Event;
 use adbcall_proto::methods as m;
-use ratatui::crossterm::event::{self as term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::crossterm::event::{
+    self as term, DisableMouseCapture, EnableMouseCapture, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs};
+use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Tabs};
 use ratatui::{DefaultTerminal, Frame};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::cli::{rpc, source_name};
+use crate::cli::{looks_like_number, rpc, source_name};
 use crate::client::{Client, ClientError};
 use crate::output::{Names, call_kind, duration, fit, notification_line, sms_country, when};
 
@@ -49,7 +52,9 @@ pub async fn run(socket: PathBuf, device: Option<String>) -> Result<(), String> 
     app.listen();
     app.reload();
     let mut terminal = ratatui::init();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
     let result = app.run(&mut terminal, &mut rx).await;
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
@@ -82,12 +87,13 @@ const TABS: [Tab; 4] = [Tab::Messages, Tab::Calls, Tab::Contacts, Tab::Notificat
 
 /// Keys, shown by `?`.
 const HELP: &[(&str, &str)] = &[
-    ("1 2 3 4, Tab", "Messages, Calls, Contacts, Notifications"),
-    ("j k, arrows", "move"),
-    ("m, Enter", "write an SMS to the selected person"),
+    ("Enter", "reply / call back / write, depending on the tab"),
+    ("n", "new message: type a name or number"),
     ("c", "call the selected person"),
     ("a / e", "answer / end a call"),
-    ("/", "filter conversations or contacts"),
+    ("/", "search the list"),
+    ("1-4, Tab, click", "switch tabs"),
+    ("j k, arrows, wheel", "move; wheel over a chat scrolls it"),
     ("r", "reload"),
     ("?", "this help (any key closes it)"),
     ("q, Ctrl+C", "quit"),
@@ -100,6 +106,16 @@ enum Typing {
         text: String,
     },
     Filter,
+    /// `n`: picking who to write to; the query is in `filter`, matches in Contacts.
+    To,
+}
+
+/// Where things were drawn, for mouse clicks.
+#[derive(Default)]
+struct Areas {
+    tabs: Rect,
+    list: Rect,
+    convo: Rect,
 }
 
 struct App {
@@ -127,6 +143,9 @@ struct App {
     phone: Option<m::PhoneStatus>,
     typing: Option<Typing>,
     help: bool,
+    /// Lines scrolled back in the open conversation.
+    convo_scroll: usize,
+    areas: Areas,
     status: String,
     quit: bool,
 }
@@ -156,6 +175,8 @@ impl App {
             phone: None,
             typing: None,
             help: false,
+            convo_scroll: 0,
+            areas: Areas::default(),
             status: "loading".into(),
             quit: false,
         }
@@ -236,6 +257,7 @@ impl App {
     fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Term(term::Event::Key(k)) if k.kind == KeyEventKind::Press => self.key(k),
+            Msg::Term(term::Event::Mouse(e)) => self.mouse(e),
             Msg::Term(_) => {}
             Msg::Event(e) => self.event(e),
             Msg::Status(s) => self.status = s,
@@ -393,11 +415,17 @@ impl App {
         let tab = TABS.iter().position(|t| *t == self.tab).unwrap_or(0);
         match k.code {
             KeyCode::Char('q') => self.quit = true,
-            KeyCode::Tab => self.tab = TABS[(tab + 1) % TABS.len()],
-            KeyCode::BackTab => self.tab = TABS[(tab + TABS.len() - 1) % TABS.len()],
-            KeyCode::Char(c @ '1'..='4') => self.tab = TABS[usize::from(c as u8 - b'1')],
+            KeyCode::Esc if !self.filter.is_empty() => {
+                self.filter.clear();
+                self.refilter();
+            }
+            KeyCode::Tab => self.set_tab(TABS[(tab + 1) % TABS.len()]),
+            KeyCode::BackTab => self.set_tab(TABS[(tab + TABS.len() - 1) % TABS.len()]),
+            KeyCode::Char(c @ '1'..='4') => self.set_tab(TABS[usize::from(c as u8 - b'1')]),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
+            KeyCode::PageDown => self.step(10),
+            KeyCode::PageUp => self.step(-10),
             KeyCode::Char('r') => {
                 self.status = "reloading".into();
                 self.reload();
@@ -412,42 +440,96 @@ impl App {
                     Err(e) => e,
                 })
             }),
-            KeyCode::Char('c') => {
-                if let Some((name, number)) = self.target() {
-                    self.status = format!("calling {name} ({number})");
-                    self.ask(
-                        m::CALLS_DIAL,
-                        json!({"number": number}),
-                        |r: Result<Value, _>| Msg::Status(r.err().unwrap_or_default()),
-                    );
-                }
-            }
-            KeyCode::Enter | KeyCode::Char('m') => {
+            KeyCode::Char('c') => self.call_target(),
+            KeyCode::Char('m') => {
                 if let Some((name, number)) = self.target() {
                     self.compose(name, number);
                 }
             }
-            KeyCode::Char('/') if matches!(self.tab, Tab::Messages | Tab::Contacts) => {
-                self.typing = Some(Typing::Filter);
+            KeyCode::Enter => match self.tab {
+                Tab::Calls => self.call_target(),
+                _ => {
+                    if let Some((name, number)) = self.target() {
+                        self.compose(name, number);
+                    }
+                }
+            },
+            KeyCode::Char('n') => {
+                self.set_tab(Tab::Contacts);
+                self.typing = Some(Typing::To);
             }
+            KeyCode::Char('/') => self.typing = Some(Typing::Filter),
             KeyCode::Char('?') => self.help = true,
             _ => {}
         }
     }
 
+    fn set_tab(&mut self, tab: Tab) {
+        if tab != self.tab {
+            self.tab = tab;
+            self.filter.clear();
+            self.refilter();
+        }
+    }
+
+    fn call_target(&mut self) {
+        if let Some((name, number)) = self.target() {
+            self.status = format!("calling {name} ({number})");
+            self.ask(
+                m::CALLS_DIAL,
+                json!({"number": number}),
+                |r: Result<Value, _>| Msg::Status(r.err().unwrap_or_default()),
+            );
+        }
+    }
+
+    fn mouse(&mut self, e: MouseEvent) {
+        let at = Position::new(e.column, e.row);
+        match e.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let up = matches!(e.kind, MouseEventKind::ScrollUp);
+                if self.tab == Tab::Messages && self.areas.convo.contains(at) {
+                    self.convo_scroll = if up {
+                        self.convo_scroll + 3
+                    } else {
+                        self.convo_scroll.saturating_sub(3)
+                    };
+                } else {
+                    self.step(if up { -1 } else { 1 });
+                }
+            }
+            MouseEventKind::Down(_) if self.typing.is_none() => {
+                self.help = false;
+                if self.areas.tabs.contains(at) {
+                    if let Some(t) = self.tab_at(e.column - self.areas.tabs.x) {
+                        self.set_tab(t);
+                    }
+                } else if self.areas.list.contains(at) && at.y > self.areas.list.y {
+                    let top = self.areas.list.y;
+                    let sel = self.selection();
+                    let row = usize::from(at.y - top - 1) + sel.offset();
+                    let clicked_again = sel.selected() == Some(row);
+                    if clicked_again {
+                        self.key(KeyEvent::from(KeyCode::Enter));
+                    } else {
+                        self.step_to(row);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn type_key(&mut self, k: KeyEvent) {
-        let filtering = matches!(self.typing, Some(Typing::Filter));
         match k.code {
             KeyCode::Esc => {
-                if matches!(self.typing, Some(Typing::Filter)) {
+                if matches!(self.typing, Some(Typing::Filter | Typing::To)) {
                     self.filter.clear();
                 }
                 self.typing = None;
             }
-            KeyCode::Enter => {
-                if let Some(Typing::Sms { name, number, text }) = self.typing.take()
-                    && !text.trim().is_empty()
-                {
+            KeyCode::Enter => match self.typing.take() {
+                Some(Typing::Sms { name, number, text }) if !text.trim().is_empty() => {
                     self.status = format!("sending to {name}");
                     self.ask(
                         m::SMS_SEND,
@@ -455,7 +537,20 @@ impl App {
                         move |r| Msg::Sent(name, r),
                     );
                 }
-            }
+                Some(Typing::To) => {
+                    let query = std::mem::take(&mut self.filter);
+                    if let Some((name, number)) = self.target() {
+                        self.compose(name, number);
+                    } else if looks_like_number(&query) {
+                        self.compose(self.names.of(&query), query);
+                    } else {
+                        self.status = format!("no contact matches {query:?}");
+                    }
+                }
+                _ => {}
+            },
+            KeyCode::Down => self.step(1),
+            KeyCode::Up => self.step(-1),
             KeyCode::Backspace => {
                 self.typed().map(String::pop);
             }
@@ -466,19 +561,43 @@ impl App {
             }
             _ => {}
         }
-        let len = self.filtered().len();
-        clamp(&mut self.contacts_sel, len);
-        if filtering {
-            let len = self.shown_threads().len();
-            clamp(&mut self.thread_sel, len);
+        if !matches!(self.typing, Some(Typing::Sms { .. })) {
+            self.refilter();
+        }
+    }
+
+    /// Keep the selection inside the filtered list of the current tab.
+    fn refilter(&mut self) {
+        let len = self.shown_len();
+        clamp(self.selection(), len);
+        if self.tab == Tab::Messages {
             self.open_thread(false);
+        }
+    }
+
+    /// Rows in the current tab's list after filtering.
+    fn shown_len(&self) -> usize {
+        match self.tab {
+            Tab::Messages => self.shown_threads().len(),
+            Tab::Calls => self.shown_calls().len(),
+            Tab::Contacts => self.filtered().len(),
+            Tab::Notifications => self.shown_notifications().len(),
+        }
+    }
+
+    fn selection(&mut self) -> &mut ListState {
+        match self.tab {
+            Tab::Messages => &mut self.thread_sel,
+            Tab::Calls => &mut self.calls_sel,
+            Tab::Contacts => &mut self.contacts_sel,
+            Tab::Notifications => &mut self.notifications_sel,
         }
     }
 
     fn typed(&mut self) -> Option<&mut String> {
         match &mut self.typing {
             Some(Typing::Sms { text, .. }) => Some(text),
-            Some(Typing::Filter) => Some(&mut self.filter),
+            Some(Typing::Filter | Typing::To) => Some(&mut self.filter),
             None => None,
         }
     }
@@ -528,6 +647,7 @@ impl App {
         }
         if id != self.convo_for {
             self.convo.clear();
+            self.convo_scroll = 0;
         }
         self.convo_for = id;
         if let Some(id) = id {
@@ -543,7 +663,31 @@ impl App {
         let f = self.filter.to_lowercase();
         self.contacts
             .iter()
-            .filter(|c| c.name.to_lowercase().contains(&f))
+            .filter(|c| c.name.to_lowercase().contains(&f) || c.number.contains(&f))
+            .collect()
+    }
+
+    fn shown_calls(&self) -> Vec<&Call> {
+        let f = self.filter.to_lowercase();
+        self.calls
+            .iter()
+            .filter(|c| {
+                f.is_empty()
+                    || c.number.contains(&f)
+                    || self.names.of(&c.number).to_lowercase().contains(&f)
+            })
+            .collect()
+    }
+
+    fn shown_notifications(&self) -> Vec<&Notification> {
+        let f = self.filter.to_lowercase();
+        self.notifications
+            .iter()
+            .filter(|n| {
+                f.is_empty()
+                    || n.package.to_lowercase().contains(&f)
+                    || notification_line(n).to_lowercase().contains(&f)
+            })
             .collect()
     }
 
@@ -557,8 +701,7 @@ impl App {
             Tab::Calls => self
                 .calls_sel
                 .selected()
-                .and_then(|i| self.calls.get(i))
-                .map(|c| c.number.clone()),
+                .and_then(|i| self.shown_calls().get(i).map(|c| c.number.clone())),
             Tab::Contacts => {
                 let list = self.filtered();
                 return self
@@ -573,22 +716,16 @@ impl App {
     }
 
     fn step(&mut self, by: isize) {
-        let len = match self.tab {
-            Tab::Messages => self.shown_threads().len(),
-            Tab::Calls => self.calls.len(),
-            Tab::Contacts => self.filtered().len(),
-            Tab::Notifications => self.notifications.len(),
-        };
-        let sel = match self.tab {
-            Tab::Messages => &mut self.thread_sel,
-            Tab::Calls => &mut self.calls_sel,
-            Tab::Contacts => &mut self.contacts_sel,
-            Tab::Notifications => &mut self.notifications_sel,
-        };
-        let i = sel.selected().map_or(0, |i| {
-            i.saturating_add_signed(by).min(len.saturating_sub(1))
-        });
-        sel.select((len > 0).then_some(i));
+        let i = self
+            .selection()
+            .selected()
+            .map_or(0, |i| i.saturating_add_signed(by));
+        self.step_to(i);
+    }
+
+    fn step_to(&mut self, i: usize) {
+        let len = self.shown_len();
+        self.selection().select((len > 0).then(|| i.min(len - 1)));
         if self.tab == Tab::Messages {
             self.open_thread(false);
         }
@@ -603,15 +740,34 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(f.area());
-        let header = self.header();
+        // the tabs come first: drop the phone line's details when the width runs out
+        let tabs_width: usize = self
+            .tab_titles()
+            .iter()
+            .map(|t| t.chars().count() + 3)
+            .sum();
+        let room = usize::from(top.width).saturating_sub(tabs_width);
+        let mut header = self.header();
+        if header.chars().count() > room {
+            header = header
+                .split(" · ")
+                .filter(|p| p.contains('%'))
+                .collect::<String>();
+            header = if header.is_empty() || header.chars().count() + 1 > room {
+                String::new()
+            } else {
+                format!("{} ", header.trim_end())
+            };
+        }
         let [tabs, info] = Layout::horizontal([
             Constraint::Min(0),
             Constraint::Length(u16::try_from(header.chars().count()).unwrap_or(0)),
         ])
         .areas(top);
         let tab = TABS.iter().position(|t| *t == self.tab);
+        self.areas.tabs = tabs;
         f.render_widget(
-            Tabs::new(["1 Messages", "2 Calls", "3 Contacts", "4 Notifications"])
+            Tabs::new(self.tab_titles())
                 .select(tab)
                 .highlight_style(Style::new().bold().reversed()),
             tabs,
@@ -630,6 +786,61 @@ impl App {
         if self.help {
             draw_help(f, body);
         }
+    }
+
+    /// ` Contacts ` or ` Contacts matching "ali" `.
+    fn list_title(&self, name: &str) -> String {
+        if self.filter.is_empty() {
+            format!(" {name} ")
+        } else {
+            format!(" {name} matching {:?} ", self.filter)
+        }
+    }
+
+    /// What an empty list says: loading, no match, or `none`.
+    fn empty_hint<'a>(&self, none: &'a str) -> &'a str {
+        if self.status == "loading" {
+            "loading…"
+        } else if !self.filter.is_empty() {
+            "no match · Esc clears the search"
+        } else {
+            none
+        }
+    }
+
+    /// The tab drawn at column `x` of the tab bar (`Tabs` pads each title with a space on
+    /// both sides and puts a one-column divider between them).
+    fn tab_at(&self, x: u16) -> Option<Tab> {
+        let mut end = 0;
+        for (i, title) in self.tab_titles().iter().enumerate() {
+            end += u16::try_from(title.chars().count()).unwrap_or(0) + 2;
+            if x < end {
+                return Some(TABS[i]);
+            }
+            end += 1;
+        }
+        None
+    }
+
+    /// `1 Messages (2)`: unread SMS and notification counts on their tabs.
+    fn tab_titles(&self) -> Vec<String> {
+        let unread = self.phone.as_ref().map_or(0, |p| p.status.unread_sms);
+        TABS.iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let (name, count) = match t {
+                    Tab::Messages => ("Messages", unread as usize),
+                    Tab::Calls => ("Calls", 0),
+                    Tab::Contacts => ("Contacts", 0),
+                    Tab::Notifications => ("Notifications", self.notifications.len()),
+                };
+                if count > 0 {
+                    format!("{} {name} ({count})", i + 1)
+                } else {
+                    format!("{} {name}", i + 1)
+                }
+            })
+            .collect()
     }
 
     /// `SM-A235F · Wi-Fi · 57% charging · SIM 1 4/4 · 2 unread`, or what is known of it.
@@ -682,19 +893,25 @@ impl App {
             Some(Typing::Sms { name, text, .. }) => Line::from(vec![
                 format!("to {name}: ").bold(),
                 Span::raw(format!("{text}_")),
-                "   (Enter send, Esc cancel)".dim(),
+                "   Enter send · Esc cancel".dim(),
             ]),
             Some(Typing::Filter) => Line::from(vec![
-                "filter: ".bold(),
+                "search: ".bold(),
                 Span::raw(format!("{}_", self.filter)),
-                "   (Enter keep, Esc clear)".dim(),
+                "   Enter keep · Esc clear".dim(),
+            ]),
+            Some(Typing::To) => Line::from(vec![
+                "to: ".bold(),
+                Span::raw(format!("{}_", self.filter)),
+                "   name or number · ↑↓ pick · Enter write · Esc cancel".dim(),
             ]),
             None if !self.status.is_empty() => Line::raw(self.status.as_str()),
             None => Line::from(
                 match self.tab {
-                    Tab::Messages | Tab::Contacts => "m write  c call  / filter  ? help  q quit",
-                    Tab::Calls => "c call back  m write  ? help  q quit",
-                    Tab::Notifications => "j/k move  r reload  ? help  q quit",
+                    Tab::Messages => "Enter reply · n new · c call · / search · ? help",
+                    Tab::Calls => "Enter call back · m text · / search · ? help",
+                    Tab::Contacts => "Enter text · c call · n new · / search · ? help",
+                    Tab::Notifications => "/ search · r reload · ? help",
                 }
                 .dim(),
             ),
@@ -717,18 +934,20 @@ impl App {
                 ]))
             })
             .collect();
-        let list_title = if self.filter.is_empty() {
-            " Conversations ".into()
-        } else {
-            format!(" Conversations matching {:?} ", self.filter)
-        };
+        let list_title = self.list_title("Conversations");
+        let none = items.is_empty();
+        self.areas.list = left;
+        self.areas.convo = right;
         f.render_stateful_widget(
             List::new(items)
-                .block(Block::bordered().title(list_title))
+                .block(panel().title(list_title))
                 .highlight_style(Style::new().reversed()),
             left,
             &mut self.thread_sel,
         );
+        if none {
+            empty(f, left, self.empty_hint("n to write one"));
+        }
         let title = match &self.typing {
             Some(Typing::Sms { name, .. }) if self.convo_for.is_none() => {
                 format!(" New message to {name} ")
@@ -748,45 +967,62 @@ impl App {
             &self.names,
             usize::from(right.width.saturating_sub(2)),
         );
-        let skip = lines
-            .len()
-            .saturating_sub(usize::from(right.height.saturating_sub(2)));
+        let height = usize::from(right.height.saturating_sub(2));
+        let bottom = lines.len().saturating_sub(height);
+        self.convo_scroll = self.convo_scroll.min(bottom);
+        let skip = bottom - self.convo_scroll;
+        let end = (skip + height).min(lines.len());
+        let title = if self.convo_scroll > 0 {
+            format!("{title}· scrolled up ")
+        } else {
+            title
+        };
         f.render_widget(
-            Paragraph::new(lines[skip..].to_vec()).block(Block::bordered().title(title)),
+            Paragraph::new(lines[skip..end].to_vec()).block(panel().title(title)),
             right,
         );
     }
 
     fn draw_calls(&mut self, f: &mut Frame, area: Rect) {
         let items: Vec<ListItem> = self
-            .calls
-            .iter()
+            .shown_calls()
+            .into_iter()
             .map(|c| {
+                let arrow = match c.kind {
+                    CallKind::Incoming | CallKind::AnsweredExternally => "↙",
+                    CallKind::Outgoing => "↗",
+                    CallKind::Missed | CallKind::Rejected | CallKind::Blocked => "✗",
+                    CallKind::Voicemail | CallKind::Other(_) => "·",
+                };
+                let kind = format!(" {arrow} {}", fit(call_kind(&c.kind), 9));
+                let name = self.names.of(&c.number);
+                let missed = c.kind == CallKind::Missed;
                 ListItem::new(Line::from(vec![
                     when(c.date).dim(),
-                    format!(
-                        "  {}  {:>7}  ",
-                        fit(call_kind(&c.kind), 9),
-                        duration(c.duration)
-                    )
-                    .into(),
-                    self.names.of(&c.number).bold(),
+                    if missed { kind.bold() } else { kind.into() },
+                    format!("{:>7}  ", duration(c.duration)).dim(),
+                    if missed { name.bold() } else { name.into() },
                 ]))
             })
             .collect();
+        let none = items.is_empty();
+        self.areas.list = area;
         f.render_stateful_widget(
             List::new(items)
-                .block(Block::bordered().title(" Call log "))
+                .block(panel().title(self.list_title("Call log")))
                 .highlight_style(Style::new().reversed()),
             area,
             &mut self.calls_sel,
         );
+        if none {
+            empty(f, area, self.empty_hint("no calls yet"));
+        }
     }
 
     fn draw_notifications(&mut self, f: &mut Frame, area: Rect) {
         let items: Vec<ListItem> = self
-            .notifications
-            .iter()
+            .shown_notifications()
+            .into_iter()
             .map(|n| {
                 ListItem::new(Line::from(vec![
                     when(n.updated).dim(),
@@ -797,13 +1033,18 @@ impl App {
                 ]))
             })
             .collect();
+        let none = items.is_empty();
+        self.areas.list = area;
         f.render_stateful_widget(
             List::new(items)
-                .block(Block::bordered().title(" Notifications on the phone "))
+                .block(panel().title(self.list_title("Notifications on the phone")))
                 .highlight_style(Style::new().reversed()),
             area,
             &mut self.notifications_sel,
         );
+        if none {
+            empty(f, area, self.empty_hint("nothing new on the phone"));
+        }
     }
 
     fn draw_contacts(&mut self, f: &mut Frame, area: Rect) {
@@ -818,19 +1059,48 @@ impl App {
                 ]))
             })
             .collect();
-        let title = if self.filter.is_empty() {
-            " Contacts ".into()
+        let title = if matches!(self.typing, Some(Typing::To)) {
+            " Write to… ".into()
         } else {
-            format!(" Contacts matching {:?} ", self.filter)
+            self.list_title("Contacts")
         };
+        let none = items.is_empty();
+        self.areas.list = area;
         f.render_stateful_widget(
             List::new(items)
-                .block(Block::bordered().title(title))
+                .block(panel().title(title))
                 .highlight_style(Style::new().reversed()),
             area,
             &mut self.contacts_sel,
         );
+        if none {
+            let hint = if looks_like_number(&self.filter) {
+                "Enter writes to this number"
+            } else {
+                self.empty_hint("no contacts")
+            };
+            empty(f, area, hint);
+        }
     }
+}
+
+/// A box with rounded corners.
+fn panel() -> Block<'static> {
+    Block::bordered().border_type(BorderType::Rounded)
+}
+
+/// A dim hint in the middle of an empty list.
+fn empty(f: &mut Frame, area: Rect, hint: &str) {
+    let inner = panel().inner(area);
+    if inner.height == 0 {
+        return;
+    }
+    let r = Rect {
+        y: inner.y + inner.height / 2,
+        height: 1,
+        ..inner
+    };
+    f.render_widget(Line::from(hint.to_owned()).dim().centered(), r);
 }
 
 /// The key list in a box over `area`.
@@ -848,10 +1118,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         height,
     };
     f.render_widget(Clear, r);
-    f.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" Keys ")),
-        r,
-    );
+    f.render_widget(Paragraph::new(lines).block(panel().title(" Keys ")), r);
 }
 
 /// Keep a selection inside a list of `len` items, on the first item if none was selected.
@@ -1000,6 +1267,69 @@ mod tests {
         assert_eq!(app.target(), Some(("Ali Test".into(), "+15550100".into())));
     }
 
+    fn app_with_ali() -> App {
+        let (tx, _rx) = unbounded_channel();
+        let mut app = App::new(PathBuf::new(), None, tx);
+        app.contacts = vec![Contact {
+            source: ContactSource::Sim { index: Some(1) },
+            name: "Ali Test".into(),
+            number: "+15550100".into(),
+            numbers_in_contact: 1,
+        }];
+        app.names = Names::new(&app.contacts, None);
+        app
+    }
+
+    fn keys(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+    }
+
+    #[test]
+    fn n_picks_a_contact_or_a_typed_number() {
+        let mut app = app_with_ali();
+        keys(&mut app, "n");
+        assert_eq!(app.tab, Tab::Contacts);
+        keys(&mut app, "ali");
+        app.key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.tab, Tab::Messages);
+        assert!(matches!(&app.typing, Some(Typing::Sms { name, .. }) if name == "Ali Test"));
+
+        let mut app = app_with_ali();
+        keys(&mut app, "n+15550199");
+        app.key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(&app.typing, Some(Typing::Sms { number, .. }) if number == "+15550199"));
+    }
+
+    #[test]
+    fn clicks_pick_tabs_and_rows() {
+        let mut app = app_with_ali();
+        assert_eq!(app.tab_at(0), Some(Tab::Messages));
+        assert_eq!(app.tab_at(13), Some(Tab::Calls));
+        app.contacts.push(Contact {
+            name: "Bea Test".into(),
+            number: "+15550101".into(),
+            ..app.contacts[0].clone()
+        });
+        app.set_tab(Tab::Contacts);
+        app.contacts_sel.select(Some(0));
+        let mut t = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        t.draw(|f| app.draw(f)).unwrap();
+        let click = |row| MouseEvent {
+            kind: MouseEventKind::Down(term::MouseButton::Left),
+            column: 5,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        // tab bar row 0, list border row 1, first contact row 2
+        app.mouse(click(3));
+        assert_eq!(app.contacts_sel.selected(), Some(1));
+        // a second click on the same row writes to that person
+        app.mouse(click(3));
+        assert!(matches!(&app.typing, Some(Typing::Sms { name, .. }) if name == "Bea Test"));
+    }
+
     #[test]
     fn header_filter_notifications_and_help() {
         use adbcall_core::status::{Battery, Status};
@@ -1036,7 +1366,8 @@ mod tests {
             ongoing: false,
             summary: false,
         }];
-        app.tab = Tab::Notifications;
+        app.status.clear();
+        app.set_tab(Tab::Notifications);
         let mut t = Terminal::new(TestBackend::new(100, 16)).unwrap();
         t.draw(|f| app.draw(f)).unwrap();
         let screen = t.backend().to_string();
