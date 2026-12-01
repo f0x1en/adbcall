@@ -1,5 +1,6 @@
-//! Full-screen view, `adbcall tui`: conversations, call log and contacts in tabs. New SMS and
-//! call state changes from adbcalld show up as they happen.
+//! Full-screen view, `adbcall tui`: conversations, call log, contacts and the phone's
+//! notifications in tabs, with battery, signal and unread count in the top line. New SMS,
+//! calls and notifications from adbcalld show up as they happen.
 //!
 //! Every daemon request runs in its own task on its own connection, so a slow phone never
 //! freezes the screen; results come back to the main loop as [`Msg`]s.
@@ -9,15 +10,16 @@ use std::path::PathBuf;
 
 use adbcall_core::calls::{Call, CallState};
 use adbcall_core::contacts::Contact;
+use adbcall_core::notifications::Notification;
 use adbcall_core::sms::{SendReport, SendStatus, Sms, SmsKind};
-use adbcall_core::{Number, SimSlot};
+use adbcall_core::{DeviceInfo, Number, SimSlot};
 use adbcall_proto::events::Event;
 use adbcall_proto::methods as m;
 use ratatui::crossterm::event::{self as term, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Tabs};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs};
 use ratatui::{DefaultTerminal, Frame};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -62,6 +64,9 @@ enum Msg {
     Recent(Result<Vec<Sms>, String>),
     Thread(i64, Result<Vec<Sms>, String>),
     Calls(Result<Vec<Call>, String>),
+    Info(Result<DeviceInfo, String>),
+    PhoneStatus(Result<m::PhoneStatus, String>),
+    Notifications(Result<Vec<Notification>, String>),
     Sent(String, Result<SendReport, String>),
 }
 
@@ -70,9 +75,23 @@ enum Tab {
     Messages,
     Calls,
     Contacts,
+    Notifications,
 }
 
-const TABS: [Tab; 3] = [Tab::Messages, Tab::Calls, Tab::Contacts];
+const TABS: [Tab; 4] = [Tab::Messages, Tab::Calls, Tab::Contacts, Tab::Notifications];
+
+/// Keys, shown by `?`.
+const HELP: &[(&str, &str)] = &[
+    ("1 2 3 4, Tab", "Messages, Calls, Contacts, Notifications"),
+    ("j k, arrows", "move"),
+    ("m, Enter", "write an SMS to the selected person"),
+    ("c", "call the selected person"),
+    ("a / e", "answer / end a call"),
+    ("/", "filter conversations or contacts"),
+    ("r", "reload"),
+    ("?", "this help (any key closes it)"),
+    ("q, Ctrl+C", "quit"),
+];
 
 enum Typing {
     Sms {
@@ -102,7 +121,12 @@ struct App {
     calls_sel: ListState,
     filter: String,
     contacts_sel: ListState,
+    notifications: Vec<Notification>,
+    notifications_sel: ListState,
+    model: Option<String>,
+    phone: Option<m::PhoneStatus>,
     typing: Option<Typing>,
+    help: bool,
     status: String,
     quit: bool,
 }
@@ -126,7 +150,12 @@ impl App {
             calls_sel: ListState::default(),
             filter: String::new(),
             contacts_sel: ListState::default(),
+            notifications: Vec::new(),
+            notifications_sel: ListState::default(),
+            model: None,
+            phone: None,
             typing: None,
+            help: false,
             status: "loading".into(),
             quit: false,
         }
@@ -194,10 +223,14 @@ impl App {
         self.ask(m::CALLS_STATE, Value::Null, Msg::CallStates);
         self.reload_messages();
         self.ask(m::CALLS_LIST, json!({"limit": 200}), Msg::Calls);
+        self.ask(m::PHONE_INFO, Value::Null, Msg::Info);
+        self.ask(m::NOTIFICATIONS_LIST, Value::Null, Msg::Notifications);
     }
 
+    /// Conversations and the unread count.
     fn reload_messages(&self) {
         self.ask(m::SMS_LIST, json!({"limit": 1000}), Msg::Recent);
+        self.ask(m::PHONE_STATUS, Value::Null, Msg::PhoneStatus);
     }
 
     fn update(&mut self, msg: Msg) {
@@ -233,11 +266,12 @@ impl App {
                     }
                     self.threads = latest_per_thread(list);
                     // stay on the same conversation even when its place in the list moves
+                    let shown = self.shown_threads();
                     let i = self
                         .convo_for
-                        .and_then(|id| self.threads.iter().position(|s| s.thread_id == id));
-                    self.thread_sel
-                        .select(i.or_else(|| (!self.threads.is_empty()).then_some(0)));
+                        .and_then(|id| shown.iter().position(|s| s.thread_id == id));
+                    let first = (!shown.is_empty()).then_some(0);
+                    self.thread_sel.select(i.or(first));
                     self.open_thread(true);
                 }
             }
@@ -253,6 +287,24 @@ impl App {
                 if let Some(c) = self.ok(r) {
                     self.calls = c;
                     clamp(&mut self.calls_sel, self.calls.len());
+                }
+            }
+            Msg::Info(r) => {
+                if let Some(i) = self.ok(r) {
+                    self.model = Some(i.model);
+                }
+            }
+            Msg::PhoneStatus(r) => {
+                if let Some(p) = self.ok(r) {
+                    self.phone = Some(p);
+                }
+            }
+            Msg::Notifications(r) => {
+                if let Some(mut list) = self.ok(r) {
+                    list.retain(|n| !n.ongoing && !n.summary);
+                    list.sort_by_key(|n| std::cmp::Reverse(n.updated));
+                    self.notifications = list;
+                    clamp(&mut self.notifications_sel, self.notifications.len());
                 }
             }
             Msg::Sent(name, r) => {
@@ -296,6 +348,7 @@ impl App {
             }
             Event::DeviceRemoved { serial } => {
                 self.status = format!("phone disconnected: {serial}");
+                self.phone = None;
             }
             Event::SmsReceived { sms, .. } => {
                 self.status = format!("SMS from {}: {}", self.names.of(&sms.address), sms.body);
@@ -311,8 +364,15 @@ impl App {
                 notification: n, ..
             } => {
                 self.status = format!("{}: {}", n.package, notification_line(&n));
+                self.notifications.retain(|old| old.key != n.key);
+                self.notifications.insert(0, n);
+                clamp(&mut self.notifications_sel, self.notifications.len());
             }
-            Event::BatteryChanged { .. } => {}
+            Event::BatteryChanged { battery, .. } => {
+                if let Some(p) = &mut self.phone {
+                    p.status.battery = Some(battery);
+                }
+            }
         }
     }
 
@@ -325,13 +385,17 @@ impl App {
             self.type_key(k);
             return;
         }
+        if self.help {
+            self.help = false;
+            return;
+        }
         self.status.clear();
         let tab = TABS.iter().position(|t| *t == self.tab).unwrap_or(0);
         match k.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Tab => self.tab = TABS[(tab + 1) % TABS.len()],
             KeyCode::BackTab => self.tab = TABS[(tab + TABS.len() - 1) % TABS.len()],
-            KeyCode::Char(c @ '1'..='3') => self.tab = TABS[usize::from(c as u8 - b'1')],
+            KeyCode::Char(c @ '1'..='4') => self.tab = TABS[usize::from(c as u8 - b'1')],
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Char('r') => {
@@ -363,12 +427,16 @@ impl App {
                     self.compose(name, number);
                 }
             }
-            KeyCode::Char('/') if self.tab == Tab::Contacts => self.typing = Some(Typing::Filter),
+            KeyCode::Char('/') if matches!(self.tab, Tab::Messages | Tab::Contacts) => {
+                self.typing = Some(Typing::Filter);
+            }
+            KeyCode::Char('?') => self.help = true,
             _ => {}
         }
     }
 
     fn type_key(&mut self, k: KeyEvent) {
+        let filtering = matches!(self.typing, Some(Typing::Filter));
         match k.code {
             KeyCode::Esc => {
                 if matches!(self.typing, Some(Typing::Filter)) {
@@ -400,6 +468,11 @@ impl App {
         }
         let len = self.filtered().len();
         clamp(&mut self.contacts_sel, len);
+        if filtering {
+            let len = self.shown_threads().len();
+            clamp(&mut self.thread_sel, len);
+            self.open_thread(false);
+        }
     }
 
     fn typed(&mut self) -> Option<&mut String> {
@@ -413,6 +486,7 @@ impl App {
     /// Start writing to `number`, showing its conversation if there is one.
     fn compose(&mut self, name: String, number: String) {
         self.tab = Tab::Messages;
+        self.filter.clear();
         let country = self.names.country();
         let target = Number::parse(&number, country);
         let i = self
@@ -431,8 +505,20 @@ impl App {
     fn selected_thread(&self) -> Option<i64> {
         self.thread_sel
             .selected()
-            .and_then(|i| self.threads.get(i))
-            .map(|s| s.thread_id)
+            .and_then(|i| self.shown_threads().get(i).map(|s| s.thread_id))
+    }
+
+    /// Conversations whose name or number contains the filter.
+    fn shown_threads(&self) -> Vec<&Sms> {
+        let f = self.filter.to_lowercase();
+        self.threads
+            .iter()
+            .filter(|s| {
+                f.is_empty()
+                    || s.address.contains(&f)
+                    || self.names.of(&s.address).to_lowercase().contains(&f)
+            })
+            .collect()
     }
 
     fn open_thread(&mut self, force: bool) {
@@ -467,8 +553,7 @@ impl App {
             Tab::Messages => self
                 .thread_sel
                 .selected()
-                .and_then(|i| self.threads.get(i))
-                .map(|s| s.address.clone()),
+                .and_then(|i| self.shown_threads().get(i).map(|s| s.address.clone())),
             Tab::Calls => self
                 .calls_sel
                 .selected()
@@ -482,20 +567,23 @@ impl App {
                     .and_then(|i| list.get(i))
                     .map(|c| (c.name.clone(), c.number.clone()));
             }
+            Tab::Notifications => return None,
         }?;
         (!number.is_empty()).then(|| (self.names.of(&number), number))
     }
 
     fn step(&mut self, by: isize) {
         let len = match self.tab {
-            Tab::Messages => self.threads.len(),
+            Tab::Messages => self.shown_threads().len(),
             Tab::Calls => self.calls.len(),
             Tab::Contacts => self.filtered().len(),
+            Tab::Notifications => self.notifications.len(),
         };
         let sel = match self.tab {
             Tab::Messages => &mut self.thread_sel,
             Tab::Calls => &mut self.calls_sel,
             Tab::Contacts => &mut self.contacts_sel,
+            Tab::Notifications => &mut self.notifications_sel,
         };
         let i = sel.selected().map_or(0, |i| {
             i.saturating_add_signed(by).min(len.saturating_sub(1))
@@ -515,13 +603,20 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(f.area());
+        let header = self.header();
+        let [tabs, info] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(u16::try_from(header.chars().count()).unwrap_or(0)),
+        ])
+        .areas(top);
         let tab = TABS.iter().position(|t| *t == self.tab);
         f.render_widget(
-            Tabs::new(["1 Messages", "2 Calls", "3 Contacts"])
+            Tabs::new(["1 Messages", "2 Calls", "3 Contacts", "4 Notifications"])
                 .select(tab)
                 .highlight_style(Style::new().bold().reversed()),
-            top,
+            tabs,
         );
+        f.render_widget(Line::from(header).dim(), info);
         if let Some(b) = banner {
             f.render_widget(Line::from(b).bold().reversed(), call);
         }
@@ -529,8 +624,37 @@ impl App {
             Tab::Messages => self.draw_messages(f, body),
             Tab::Calls => self.draw_calls(f, body),
             Tab::Contacts => self.draw_contacts(f, body),
+            Tab::Notifications => self.draw_notifications(f, body),
         }
         f.render_widget(self.footer(), bottom);
+        if self.help {
+            draw_help(f, body);
+        }
+    }
+
+    /// `SM-A235F · Wi-Fi · 57% charging · SIM 1 4/4 · 2 unread`, or what is known of it.
+    fn header(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(m) = &self.model {
+            parts.push(m.clone());
+        }
+        let Some(p) = &self.phone else {
+            return parts.join(" · ");
+        };
+        parts.push(if p.link == "wifi" { "Wi-Fi" } else { "USB" }.into());
+        if let Some(b) = p.status.battery {
+            let charging = if b.charging { " charging" } else { "" };
+            parts.push(format!("{}%{charging}", b.level));
+        }
+        for sim in &self.sims {
+            if let Some(l) = sim.level {
+                parts.push(format!("SIM {} {l}/4", sim.slot + 1));
+            }
+        }
+        if p.status.unread_sms > 0 {
+            parts.push(format!("{} unread", p.status.unread_sms));
+        }
+        format!("{} ", parts.join(" · "))
     }
 
     /// One line about ringing or active calls, if any.
@@ -568,15 +692,9 @@ impl App {
             None if !self.status.is_empty() => Line::raw(self.status.as_str()),
             None => Line::from(
                 match self.tab {
-                    Tab::Messages => {
-                        "j/k move  m write  c call  a answer  e end call  r reload  q quit"
-                    }
-                    Tab::Calls => {
-                        "j/k move  c call back  m write  a answer  e end call  r reload  q quit"
-                    }
-                    Tab::Contacts => {
-                        "j/k move  / filter  c call  m write  a answer  e end call  q quit"
-                    }
+                    Tab::Messages | Tab::Contacts => "m write  c call  / filter  ? help  q quit",
+                    Tab::Calls => "c call back  m write  ? help  q quit",
+                    Tab::Notifications => "j/k move  r reload  ? help  q quit",
                 }
                 .dim(),
             ),
@@ -587,8 +705,8 @@ impl App {
         let [left, right] =
             Layout::horizontal([Constraint::Length(34), Constraint::Min(0)]).areas(area);
         let items: Vec<ListItem> = self
-            .threads
-            .iter()
+            .shown_threads()
+            .into_iter()
             .map(|s| {
                 let name = fit(&self.names.of(&s.address), 20);
                 let unread = !s.read && s.kind == SmsKind::Inbox;
@@ -599,9 +717,14 @@ impl App {
                 ]))
             })
             .collect();
+        let list_title = if self.filter.is_empty() {
+            " Conversations ".into()
+        } else {
+            format!(" Conversations matching {:?} ", self.filter)
+        };
         f.render_stateful_widget(
             List::new(items)
-                .block(Block::bordered().title(" Conversations "))
+                .block(Block::bordered().title(list_title))
                 .highlight_style(Style::new().reversed()),
             left,
             &mut self.thread_sel,
@@ -613,8 +736,11 @@ impl App {
             _ => self
                 .thread_sel
                 .selected()
-                .and_then(|i| self.threads.get(i))
-                .map(|s| format!(" {} ", self.names.of(&s.address)))
+                .and_then(|i| {
+                    self.shown_threads()
+                        .get(i)
+                        .map(|s| format!(" {} ", self.names.of(&s.address)))
+                })
                 .unwrap_or_default(),
         };
         let lines = convo_lines(
@@ -657,6 +783,29 @@ impl App {
         );
     }
 
+    fn draw_notifications(&mut self, f: &mut Frame, area: Rect) {
+        let items: Vec<ListItem> = self
+            .notifications
+            .iter()
+            .map(|n| {
+                ListItem::new(Line::from(vec![
+                    when(n.updated).dim(),
+                    "  ".into(),
+                    fit(&n.package, 28).bold(),
+                    "  ".into(),
+                    notification_line(n).into(),
+                ]))
+            })
+            .collect();
+        f.render_stateful_widget(
+            List::new(items)
+                .block(Block::bordered().title(" Notifications on the phone "))
+                .highlight_style(Style::new().reversed()),
+            area,
+            &mut self.notifications_sel,
+        );
+    }
+
     fn draw_contacts(&mut self, f: &mut Frame, area: Rect) {
         let items: Vec<ListItem> = self
             .filtered()
@@ -684,6 +833,27 @@ impl App {
     }
 }
 
+/// The key list in a box over `area`.
+fn draw_help(f: &mut Frame, area: Rect) {
+    let lines: Vec<Line> = HELP
+        .iter()
+        .map(|(keys, what)| Line::from(vec![format!(" {keys:<14}").bold(), (*what).into()]))
+        .collect();
+    let width = (area.width.saturating_sub(4)).min(64);
+    let height = (u16::try_from(lines.len()).unwrap_or(0) + 2).min(area.height);
+    let r = Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    };
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Keys ")),
+        r,
+    );
+}
+
 /// Keep a selection inside a list of `len` items, on the first item if none was selected.
 fn clamp(sel: &mut ListState, len: usize) {
     sel.select((len > 0).then(|| sel.selected().unwrap_or(0).min(len - 1)));
@@ -698,9 +868,12 @@ fn latest_per_thread(list: Vec<Sms>) -> Vec<Sms> {
 }
 
 /// A conversation (oldest first) as lines `width` characters wide.
+/// Incoming messages on the left, mine on the right, each at most 3/4 of the width.
 fn convo_lines(list: &[Sms], names: &Names, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    let bubble = (width * 3 / 4).max(10).min(width);
     for msg in list {
+        let mine = msg.kind != SmsKind::Inbox;
         let who = match msg.kind {
             SmsKind::Inbox => names.of(&msg.address).bold(),
             SmsKind::Failed => "me (failed)".bold(),
@@ -709,8 +882,15 @@ fn convo_lines(list: &[Sms], names: &Names, width: usize) -> Vec<Line<'static>> 
         if !lines.is_empty() {
             lines.push(Line::default());
         }
-        lines.push(Line::from(vec![when(msg.date).dim(), "  ".into(), who]));
-        lines.extend(wrap(&msg.body, width).into_iter().map(Line::from));
+        let head = Line::from(vec![who, "  ".into(), when(msg.date).dim()]);
+        let body = wrap(&msg.body, bubble).into_iter().map(Line::from);
+        if mine {
+            lines.push(head.right_aligned());
+            lines.extend(body.map(Line::right_aligned));
+        } else {
+            lines.push(head);
+            lines.extend(body);
+        }
     }
     lines
 }
@@ -818,5 +998,51 @@ mod tests {
         assert!(screen.contains("hello there"), "{screen}");
         assert!(screen.contains(" Ali Test "), "{screen}");
         assert_eq!(app.target(), Some(("Ali Test".into(), "+15550100".into())));
+    }
+
+    #[test]
+    fn header_filter_notifications_and_help() {
+        use adbcall_core::status::{Battery, Status};
+        let (tx, _rx) = unbounded_channel();
+        let mut app = App::new(PathBuf::new(), None, tx);
+        app.model = Some("SM-TEST1".into());
+        app.phone = Some(m::PhoneStatus {
+            serial: "192.0.2.7:5555".into(),
+            link: "wifi".into(),
+            status: Status {
+                battery: Some(Battery {
+                    level: 57,
+                    charging: true,
+                }),
+                unread_sms: 2,
+                sms_app: None,
+            },
+        });
+        assert_eq!(app.header(), "SM-TEST1 · Wi-Fi · 57% charging · 2 unread ");
+
+        app.threads = vec![
+            sms(2, 7, "+15550100", SmsKind::Inbox, "a"),
+            sms(1, 8, "+15550199", SmsKind::Inbox, "b"),
+        ];
+        app.filter = "0199".into();
+        assert_eq!(app.shown_threads().len(), 1);
+
+        app.notifications = vec![Notification {
+            key: "k".into(),
+            package: "org.chat".into(),
+            updated: 1_700_000_000_000,
+            title: Some("Sara".into()),
+            text: Some("lunch?".into()),
+            ongoing: false,
+            summary: false,
+        }];
+        app.tab = Tab::Notifications;
+        let mut t = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        t.draw(|f| app.draw(f)).unwrap();
+        let screen = t.backend().to_string();
+        assert!(screen.contains("org.chat"), "{screen}");
+        app.help = true;
+        t.draw(|f| app.draw(f)).unwrap();
+        assert!(t.backend().to_string().contains(" Keys "));
     }
 }
