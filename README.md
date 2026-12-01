@@ -1,5 +1,7 @@
 # adbcall
 
+[![Android emulators](https://github.com/f0x1en/adbcall/actions/workflows/emulator.yml/badge.svg)](https://github.com/f0x1en/adbcall/actions/workflows/emulator.yml)
+
 Text, call and see notifications from your Android phone on your Linux PC, over USB or
 Wi-Fi. Like KDE Connect, but with **no app on the phone and no root**: it talks to the phone
 through adb, which every Android already has.
@@ -54,9 +56,20 @@ adbcall
 | SIM | carrier, country, state, network, signal, default SIM for SMS/calls/data | |
 | Phones | several at once, plugged in and out at any time, over USB or Wi-Fi | |
 
-Tested on a Samsung phone with Android 13. System-call codes for Android 9 to 15 come
-from AOSP sources; only Android 13 is verified on a real phone. On Android 9, adb may not
-read SMS (the shell lacks `READ_SMS` there), so the Messages tab stays empty.
+Tested on a real Samsung phone (Android 13) and, in CI, on Android emulators for each
+version below: SMS in and out, answering, dialing and hanging up, contacts, notifications.
+
+| Android | 9 | 11 | 13 | 15 |
+|---|---|---|---|---|
+| SIMs, battery, status | yes | yes | yes | yes |
+| Calls: answer, dial, hang up | yes | yes | yes | yes |
+| Call log | no¹ | no¹ | yes | yes |
+| SMS read and send | no¹ | yes | yes | yes |
+| Contacts | yes | yes | yes | yes |
+| Notifications | yes² | yes | yes | yes |
+
+¹ The phone does not let adb read it on that version (`READ_SMS` / `READ_CALL_LOG`).
+² Not covered by CI (the emulator cannot post a test notification before Android 10).
 
 ## How it works
 
