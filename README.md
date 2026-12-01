@@ -13,7 +13,8 @@ through adb, which every Android already has.
 Without a phone (a made-up phone that gets messages and calls while you watch):
 
 ```sh
-cargo install --path crates/adbcalld --path crates/adbcall
+cargo install --path crates/adbcalld
+cargo install --path crates/adbcall
 adbcalld --demo &
 adbcall
 ```
