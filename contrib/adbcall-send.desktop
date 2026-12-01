@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Send to phone
+Comment=Copy files to the phone's Download folder (adbcall)
+Exec=adbcall send %F
+Icon=phone
+MimeType=application/octet-stream;image/*;video/*;audio/*;text/*;application/pdf;
+NoDisplay=true
+Terminal=false

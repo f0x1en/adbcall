@@ -24,6 +24,8 @@
 //! | `wifi.connect` | [`WifiAddress`] | `string` (adb's message) |
 //! | `wifi.disconnect` | [`WifiAddress`] | `string` (adb's message) |
 //! | `wifi.pair` | [`WifiPair`] | `string` (adb's message) |
+//! | `files.send` | [`FileSend`] | `string` (path on the phone) |
+//! | `url.open` | [`UrlOpen`] | `null` |
 //! | `events.subscribe` | – | `true`; events then arrive as notifications |
 
 use adbcall_core::contacts::{Contact, Store};
@@ -72,6 +74,10 @@ pub const WIFI_CONNECT: &str = "wifi.connect";
 pub const WIFI_DISCONNECT: &str = "wifi.disconnect";
 /// `wifi.pair`
 pub const WIFI_PAIR: &str = "wifi.pair";
+/// `files.send`
+pub const FILES_SEND: &str = "files.send";
+/// `url.open`
+pub const URL_OPEN: &str = "url.open";
 /// `events.subscribe`
 pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
 
@@ -113,6 +119,28 @@ pub struct Target {
 pub struct WifiAddress {
     /// `HOST:PORT`, e.g. `192.168.1.20:5555`.
     pub address: String,
+}
+
+/// `files.send`: copy a file from this PC to the phone's Download folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileSend {
+    /// adb serial.
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Absolute path of the file on this PC.
+    pub path: String,
+}
+
+/// `url.open`: open a link on the phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UrlOpen {
+    /// adb serial.
+    #[serde(default)]
+    pub device: Option<String>,
+    /// The link, e.g. `https://example.org`.
+    pub url: String,
 }
 
 /// `wifi.pair`

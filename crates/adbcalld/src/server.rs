@@ -150,6 +150,8 @@ async fn connection<B: Backend>(
         tokio::spawn(async move {
             let result = if request.method.starts_with("wifi.") {
                 wifi::handle(backend.adb(), &devices, &request.method, request.params).await
+            } else if request.method == adbcall_proto::methods::FILES_SEND {
+                crate::files::send(backend.adb(), &devices, request.params).await
             } else {
                 dispatch::handle(&devices, &request.method, request.params).await
             };

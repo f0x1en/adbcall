@@ -36,6 +36,42 @@ impl<S: Shell> Phone<S> {
         Ok(parse_inet(&out.stdout_lossy()))
     }
 
+    /// Open `url` on the phone in its default app (browser for web links).
+    ///
+    /// # Errors
+    /// [`Error::Rejected`] if no app on the phone can open it.
+    pub async fn open_url(&self, url: &str) -> Result<()> {
+        let out = run_ok(
+            &self.shell,
+            &format!(
+                "am start -a android.intent.action.VIEW -d {}",
+                crate::sh_quote(url)
+            ),
+        )
+        .await?;
+        if out.contains("Error") {
+            return Err(Error::Rejected(out.trim().to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Tell the phone's media library about a file copied to `path`, so galleries and
+    /// file apps show it at once.
+    ///
+    /// # Errors
+    /// [`Error::Adb`] if the phone is unreachable.
+    pub async fn scan_file(&self, path: &str) -> Result<()> {
+        run_ok(
+            &self.shell,
+            &format!(
+                "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d {}",
+                crate::sh_quote(&format!("file://{path}"))
+            ),
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// The shell this phone is reached through.
     #[must_use]
     pub fn shell(&self) -> &S {

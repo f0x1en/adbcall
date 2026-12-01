@@ -171,6 +171,11 @@ where
             let phone = devices.pick(p.device.as_deref()).await?;
             json(phone.delete_contact(&p.contact).await.map_err(rpc)?)
         }
+        m::URL_OPEN => {
+            let p: m::UrlOpen = parse(params)?;
+            let phone = devices.pick(p.device.as_deref()).await?;
+            json(phone.open_url(&p.url).await.map_err(rpc)?)
+        }
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,
             format!("unknown method {other:?}"),

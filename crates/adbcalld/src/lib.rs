@@ -5,6 +5,7 @@ pub mod backend;
 pub mod demo;
 pub mod devices;
 pub mod dispatch;
+pub mod files;
 pub mod server;
 pub mod watch;
 pub mod wifi;

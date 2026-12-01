@@ -125,6 +125,27 @@ impl AdbServer {
         Ok(DeviceTracker { stream })
     }
 
+    /// Copy `data` to the file `remote` on the device (created or replaced, with `mode`),
+    /// as `adb push` does. Returns the number of bytes sent.
+    ///
+    /// # Errors
+    /// [`Error::Server`] with the device's message if it cannot write there.
+    pub async fn push(
+        &self,
+        serial: &str,
+        data: impl tokio::io::AsyncRead + Unpin,
+        remote: &str,
+        mode: u32,
+    ) -> Result<u64> {
+        let mut stream = self.connect().await?;
+        wire::request(&mut stream, &format!("host:transport:{serial}")).await?;
+        wire::request(&mut stream, "sync:").await?;
+        let mtime = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
+        crate::sync::send(&mut stream, data, remote, mode, mtime).await
+    }
+
     /// Run `command` on the device with the shell v2 protocol (separate stdout, stderr and
     /// a real exit code). The command runs in `sh` on the phone, without a terminal.
     ///

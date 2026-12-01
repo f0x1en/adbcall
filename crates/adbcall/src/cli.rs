@@ -63,6 +63,12 @@ enum Cmd {
     Contacts(ContactsCmd),
     /// Notifications on the phone now.
     Notifications,
+    /// Send files to the phone's Download folder, or open links on the phone.
+    Send {
+        /// Files, or links (http://, https://).
+        #[arg(required = true)]
+        items: Vec<String>,
+    },
     /// Use the phone over Wi-Fi instead of the cable.
     #[command(subcommand)]
     Wifi(WifiCmd),
@@ -444,10 +450,41 @@ impl Ctx<'_> {
                 }
             }
             Cmd::Wifi(w) => self.wifi(w, target, term).await?,
+            Cmd::Send { items } => self.send(items, term).await?,
             Cmd::Watch { desktop } => self.watch(*desktop, term).await?,
             Cmd::Completions { .. } | Cmd::Tui | Cmd::Menu => {
                 unreachable!("handled before connecting")
             }
+        }
+        Ok(())
+    }
+
+    /// Each item: a link is opened on the phone, a file is copied to its Download folder.
+    /// Without a terminal (a file manager's "Send to phone"), the result is a popup.
+    async fn send(&mut self, items: &[String], term: &mut Term<'_>) -> Res {
+        let mut done = Vec::new();
+        for item in items {
+            let line = if item.starts_with("http://") || item.starts_with("https://") {
+                let _: Value = self
+                    .get(m::URL_OPEN, self.with_device(json!({ "url": item })))
+                    .await?;
+                format!("opened {item} on the phone")
+            } else {
+                let path =
+                    std::fs::canonicalize(item).map_err(|e| format!("cannot read {item}: {e}"))?;
+                let params = json!({ "path": path.to_string_lossy() });
+                let remote: String = self.get(m::FILES_SEND, self.with_device(params)).await?;
+                format!("sent {item} to {remote}")
+            };
+            if !self.json(term, &line) {
+                let _ = writeln!(term.out, "{line}");
+            }
+            done.push(line);
+        }
+        if !term.interactive {
+            let _ = std::process::Command::new("notify-send")
+                .args(["--app-name", "adbcall", "--", "Phone", &done.join("\n")])
+                .status();
         }
         Ok(())
     }

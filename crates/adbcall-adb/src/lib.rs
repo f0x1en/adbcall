@@ -18,6 +18,7 @@ mod client;
 mod devices;
 mod error;
 mod shell;
+mod sync;
 mod wire;
 
 pub use client::{AdbServer, DeviceTracker};

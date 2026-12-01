@@ -38,7 +38,8 @@ adbcall
 | Phone notifications on the PC | yes | yes, plus reply in some apps |
 | Battery, signal, unread in the bar | yes (waybar) | yes (tray) |
 | Wi-Fi | yes (adb over Wi-Fi) | yes |
-| Files, clipboard, media control | not yet (screen and clipboard: use [scrcpy](https://github.com/Genymobile/scrcpy)) | yes |
+| Send files and links to the phone | yes | yes |
+| Clipboard, media control | no (screen and clipboard: use [scrcpy](https://github.com/Genymobile/scrcpy)) | yes |
 | Desktop | any; made for Sway (waybar, mako, fuzzel) + a terminal UI | KDE, GNOME via GSConnect |
 
 ## What works
@@ -136,6 +137,12 @@ battery and unread SMS as text; model, link, battery and SIMs in the tooltip; cl
 **Menu.** `adbcall menu` opens fuzzel with: Send SMS, Call, Answer, Hang up, Wi-Fi: enable,
 Open TUI. Contacts are listed by name; a typed number works too. Bind it in Sway, e.g.
 `bindsym $mod+p exec adbcall menu`, or use it as the waybar click.
+
+**Send to phone.** `adbcall send FILE...` copies files to the phone's Download folder (the
+gallery and file apps see them at once); `adbcall send https://...` opens a link on the
+phone. For a file manager's "Open with" menu, install
+[`contrib/adbcall-send.desktop`](contrib/adbcall-send.desktop) to
+`~/.local/share/applications/`; it shows a popup when done.
 
 ## Terminal UI
 
