@@ -268,9 +268,15 @@ impl<S: Shell> Phone<S> {
     pub async fn answer(&self) -> Result<()> {
         let code = self.telecom()?.accept_ringing_call;
         // telephony reports ringing before telecom has screened the call, and telecom
-        // ignores an answer until then; so try again while it still rings (up to ~15 s on a slow phone)
-        for _ in 0..30 {
-            self.telecom_call(code).await?;
+        // ignores an answer until then; so try again while it still rings. Where telecom
+        // still ignores it (seen on Android 15 emulators), press the call key, which the
+        // system answers with as itself.
+        for i in 0..30 {
+            if i < 10 {
+                self.telecom_call(code).await?;
+            } else {
+                run_ok(self.shell(), "input keyevent KEYCODE_CALL").await?;
+            }
             tokio::time::sleep(Duration::from_millis(500)).await;
             let states = self.call_states().await?;
             if !states
