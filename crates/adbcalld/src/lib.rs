@@ -2,6 +2,7 @@
 //! JSON-RPC (see `adbcall-proto`) on a Unix socket.
 
 pub mod backend;
+pub mod demo;
 pub mod devices;
 pub mod dispatch;
 pub mod server;

@@ -224,9 +224,14 @@ impl FakePhone {
         let sub_id = words[5].parse().unwrap(); // service call isms <code> i32 <sub_id>
         let mut sms = self.sms.lock().unwrap();
         let id = sms.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        // the phone files a message under the conversation with that number
+        let thread_id = sms
+            .iter()
+            .find(|r| r.address == to)
+            .map_or(900, |r| r.thread_id);
         sms.push(SmsRow {
             id,
-            thread_id: 900,
+            thread_id,
             address: self.store_e164.clone().unwrap_or(to),
             date: 1_800_000_000_000 + id,
             kind: 4,
