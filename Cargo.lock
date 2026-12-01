@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adbcall"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adbcall-adb",
  "adbcall-core",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "adbcall-adb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "thiserror 2.0.21",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "adbcall-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adbcall-adb",
  "phonenumber",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "adbcall-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adbcall-core",
  "serde",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "adbcalld"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adbcall-adb",
  "adbcall-core",

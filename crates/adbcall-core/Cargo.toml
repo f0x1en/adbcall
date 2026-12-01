@@ -12,7 +12,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-adbcall-adb = { version = "0.1.0", path = "../adbcall-adb" }
+adbcall-adb = { version = "0.2.0", path = "../adbcall-adb" }
 phonenumber = "0.3.10"
 serde = { version = "1.0.229", features = ["derive"], optional = true }
 thiserror = "2.0.21"
