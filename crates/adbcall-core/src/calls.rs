@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use crate::content::{Query, Row, fetch};
-use crate::phone::{Phone, run_ok};
+use crate::phone::{Phone, parcel_ok, parcel_words, run_ok};
 use crate::{Error, Result, Shell, sh_quote};
 
 /// Telecom's connection service for SIM calls; its phone-account ids are subscription ids.
@@ -268,8 +268,8 @@ impl<S: Shell> Phone<S> {
     pub async fn answer(&self) -> Result<()> {
         let code = self.telecom()?.accept_ringing_call;
         // telephony reports ringing before telecom has screened the call, and telecom
-        // ignores an answer until then; so try again while it still rings (up to ~5 s)
-        for _ in 0..10 {
+        // ignores an answer until then; so try again while it still rings (up to ~15 s on a slow phone)
+        for _ in 0..30 {
             self.telecom_call(code).await?;
             tokio::time::sleep(Duration::from_millis(500)).await;
             let states = self.call_states().await?;
@@ -292,10 +292,8 @@ impl<S: Shell> Phone<S> {
     pub async fn hang_up(&self) -> Result<bool> {
         let code = self.telecom()?.end_call;
         // a boolean reply is `Parcel(00000000 0000000N ...)`: no exception, then the value
-        Ok(self
-            .telecom_call(code)
-            .await?
-            .contains("Parcel(00000000 00000001"))
+        let reply = self.telecom_call(code).await?;
+        Ok(parcel_words(&reply).get(1) == Some(&"00000001"))
     }
 
     fn telecom(&self) -> Result<TelecomLayout> {
@@ -317,7 +315,7 @@ impl<S: Shell> Phone<S> {
             ),
         )
         .await?;
-        if reply.contains("Parcel(00000000") {
+        if parcel_ok(&reply) {
             Ok(reply)
         } else {
             Err(Error::Rejected(reply.trim().to_owned()))

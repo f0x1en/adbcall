@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::content::{Query, Row, fetch};
-use crate::phone::{Phone, run_ok};
+use crate::phone::{Phone, parcel_ok, run_ok};
 use crate::{Error, Number, Result, Shell, parts, sh_quote};
 
 /// One SMS.
@@ -272,7 +272,7 @@ impl<S: Shell> Phone<S> {
         let before = self.newest_sms_id().await?;
 
         let reply = run_ok(self.shell(), &layout.command(sim.sub_id, to, &parts)).await?;
-        if !reply.contains("Parcel(00000000") {
+        if !parcel_ok(&reply) {
             return Err(Error::Rejected(reply.trim().to_owned()));
         }
 

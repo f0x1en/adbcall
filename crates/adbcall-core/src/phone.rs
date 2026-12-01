@@ -124,6 +124,22 @@ fn parse_inet(ip_addr: &str) -> Option<String> {
     })
 }
 
+/// The hex words of a `service call` reply, `Result: Parcel(00000000 00000001 '...')`.
+/// The spacing differs between versions (Android 15 puts a tab after the parenthesis).
+pub(crate) fn parcel_words(reply: &str) -> Vec<&str> {
+    reply
+        .split_once("Parcel(")
+        .map(|(_, rest)| rest.split('\'').next().unwrap_or_default())
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect()
+}
+
+/// A `service call` reply without an exception (its first word is 0).
+pub(crate) fn parcel_ok(reply: &str) -> bool {
+    parcel_words(reply).first() == Some(&"00000000")
+}
+
 pub(crate) async fn run_ok<S: Shell>(shell: &S, command: &str) -> Result<String> {
     let out = shell.run(command).await?;
     if out.success() {
@@ -139,7 +155,17 @@ pub(crate) async fn run_ok<S: Shell>(shell: &S, command: &str) -> Result<String>
 
 #[cfg(test)]
 mod tests {
-    use super::parse_inet;
+    use super::{parcel_ok, parcel_words, parse_inet};
+
+    #[test]
+    fn reads_parcels_with_any_spacing() {
+        assert!(parcel_ok("Result: Parcel(00000000    '....')"));
+        assert_eq!(
+            parcel_words("Result: Parcel(\t00000000 00000001   '........')"),
+            ["00000000", "00000001"]
+        );
+        assert!(!parcel_ok("Result: Parcel(ffffffec 0000004b 'L...')"));
+    }
 
     #[test]
     fn reads_the_wifi_address_or_none() {
