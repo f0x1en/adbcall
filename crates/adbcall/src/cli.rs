@@ -74,6 +74,23 @@ enum Cmd {
         /// Folder to copy into [default: ~/Pictures/Phone].
         dir: Option<PathBuf>,
     },
+    /// Take a photo, or record a video, with the phone's camera (needs scrcpy; Android 12+).
+    ///
+    /// The phone's screen stays off; the camera app never opens. Save to a file, or to
+    /// ~/Pictures/Phone by default. A photo also needs ffmpeg.
+    Camera {
+        /// Use the front camera instead of the rear one.
+        #[arg(long)]
+        front: bool,
+        /// Record a video of this many seconds (0 = until Ctrl+C) instead of a photo.
+        #[arg(long, value_name = "SECONDS")]
+        video: Option<u32>,
+        /// Record the microphone too (video only).
+        #[arg(long)]
+        audio: bool,
+        /// File or folder to save to [default: ~/Pictures/Phone/cam-<time>.jpg|.mp4].
+        out: Option<PathBuf>,
+    },
     /// Use the phone over Wi-Fi instead of the cable.
     #[command(subcommand)]
     Wifi(WifiCmd),
@@ -269,6 +286,29 @@ pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) 
         crate::desktop::menu(&socket, cli.device.as_deref()).await;
         return 0;
     }
+    if let Cmd::Camera {
+        front,
+        video,
+        audio,
+        out,
+    } = &cli.cmd
+    {
+        return match camera(
+            cli.device.as_deref(),
+            *front,
+            *video,
+            *audio,
+            out.as_deref(),
+            cli.json,
+            term,
+        ) {
+            Ok(()) => 0,
+            Err(msg) => {
+                let _ = writeln!(term.err, "adbcall: {msg}");
+                1
+            }
+        };
+    }
     if let Cmd::Tui = cli.cmd {
         let result = if term.interactive {
             crate::tui::run(socket, cli.device.clone()).await
@@ -458,7 +498,7 @@ impl Ctx<'_> {
             Cmd::Send { items } => self.send(items, term).await?,
             Cmd::Photos { dir } => self.photos(dir.as_deref(), term).await?,
             Cmd::Watch { desktop } => self.watch(*desktop, term).await?,
-            Cmd::Completions { .. } | Cmd::Tui | Cmd::Menu => {
+            Cmd::Completions { .. } | Cmd::Tui | Cmd::Menu | Cmd::Camera { .. } => {
                 unreachable!("handled before connecting")
             }
         }
@@ -979,6 +1019,118 @@ impl Ctx<'_> {
             }
         }
     }
+}
+
+/// Take a photo or record a video with the phone's camera, by driving scrcpy. The capture runs
+/// through scrcpy's own pushed server (no app installed, no root) and never turns the screen on.
+/// A photo is one frame pulled from a short recording with ffmpeg. Needs no daemon.
+fn camera(
+    device: Option<&str>,
+    front: bool,
+    video: Option<u32>,
+    audio: bool,
+    out: Option<&std::path::Path>,
+    as_json: bool,
+    term: &mut Term<'_>,
+) -> Res {
+    let ext = if video.is_some() { "mp4" } else { "jpg" };
+    let path = match out {
+        // a folder gets the default name; anything else is the file itself
+        Some(p) if p.is_dir() => p.join(default_cam_name(ext)),
+        Some(p) => std::path::absolute(p).map_err(|e| e.to_string())?,
+        None => std::env::var_os("HOME")
+            .map(|h| {
+                PathBuf::from(h)
+                    .join("Pictures/Phone")
+                    .join(default_cam_name(ext))
+            })
+            .ok_or("HOME is not set; pass a file to save to")?,
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+    }
+    let facing = if front { "front" } else { "back" };
+
+    // scrcpy records h264 into an mp4; cap the size so the encoder accepts it
+    let record = match video {
+        Some(_) => path.clone(),
+        None => std::env::temp_dir().join(format!("adbcall-cam-{}.mp4", std::process::id())),
+    };
+    let mut scrcpy = std::process::Command::new("scrcpy");
+    if let Some(serial) = device {
+        scrcpy.args(["-s", serial]);
+    }
+    scrcpy.args([
+        "--video-source=camera",
+        &format!("--camera-facing={facing}"),
+        "--max-size=1920",
+        "--no-window",
+        "--no-playback",
+    ]);
+    match video {
+        Some(0) if !as_json => {
+            let _ = writeln!(term.out, "recording {facing} camera; press Ctrl+C to stop");
+        }
+        Some(0) => {}
+        Some(secs) => {
+            scrcpy.arg(format!("--time-limit={secs}"));
+        }
+        // a photo: a brief recording, then one settled frame
+        None => {
+            scrcpy.arg("--time-limit=2");
+        }
+    }
+    if audio && video.is_some() {
+        scrcpy.arg("--audio-source=mic");
+    } else {
+        scrcpy.arg("--no-audio");
+    }
+    scrcpy.arg(format!("--record={}", record.display()));
+
+    let status = scrcpy
+        .status()
+        .map_err(|e| format!("could not run scrcpy (is it installed?): {e}"))?;
+    if !status.success() {
+        return Err("scrcpy failed (camera needs Android 12+)".into());
+    }
+
+    if video.is_none() {
+        // the last frame has the settled exposure
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-y", "-sseof", "-1", "-i"])
+            .arg(&record)
+            .args(["-frames:v", "1", "-q:v", "2"])
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("could not run ffmpeg (is it installed?): {e}"))?;
+        let _ = std::fs::remove_file(&record);
+        if !ok.success() {
+            return Err("ffmpeg could not read the recording".into());
+        }
+    }
+
+    let line = format!("saved {}", path.display());
+    if as_json {
+        let _ = writeln!(
+            term.out,
+            "{}",
+            serde_json::to_string_pretty(&line).unwrap_or_default()
+        );
+    } else {
+        let _ = writeln!(term.out, "{line}");
+    }
+    Ok(())
+}
+
+/// Default camera file name, e.g. `cam-20261202-143012.jpg`.
+fn default_cam_name(ext: &str) -> String {
+    let stamp = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%Y%m%d-%H%M%S");
+    format!("cam-{stamp}.{ext}")
 }
 
 /// `--sim 1` is slot 0.

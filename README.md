@@ -162,6 +162,13 @@ phone. For a file manager's "Open with" menu, install
 `DIR` (default `~/Pictures/Phone`). Files already there with the same name and size are
 skipped, so running it again copies only new ones.
 
+**Camera.** `adbcall camera [OUT]` takes a photo with the phone's camera, straight to the PC;
+`--front` uses the front camera, `--video SECONDS` records a clip instead (`--video 0` runs
+until Ctrl+C), and `--audio` adds the microphone to a video. `OUT` is a file or folder
+(default `~/Pictures/Phone/cam-<time>.jpg|.mp4`). The phone's screen stays off and no camera
+app opens. Needs [scrcpy](https://github.com/Genymobile/scrcpy) (and ffmpeg for a photo), and
+the camera over adb works only on Android 12 and newer.
+
 ## Terminal UI
 
 Run `adbcall` with nothing after it (or `adbcall tui`): conversations, call log, contacts
