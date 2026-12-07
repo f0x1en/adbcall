@@ -1088,10 +1088,14 @@ fn camera(
     }
     scrcpy.arg(format!("--record={}", record.display()));
 
-    let status = scrcpy
-        .status()
+    // scrcpy logs harmless warnings (e.g. "Camera capture failed" at the end); show them only on failure
+    let run = scrcpy
+        .stdin(std::process::Stdio::null())
+        .output()
         .map_err(|e| format!("could not run scrcpy (is it installed?): {e}"))?;
-    if !status.success() {
+    if !run.status.success() {
+        let _ = std::io::stderr().write_all(&run.stdout);
+        let _ = std::io::stderr().write_all(&run.stderr);
         return Err("scrcpy failed (camera needs Android 12+)".into());
     }
 
