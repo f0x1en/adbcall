@@ -26,6 +26,9 @@ where
     })
 }
 
+/// A notification's title and text.
+type Said = (Option<String>, Option<String>);
+
 async fn poll<S: Shell + Send + Sync + 'static>(
     serial: String,
     phone: Arc<Phone<S>>,
@@ -35,7 +38,9 @@ async fn poll<S: Shell + Send + Sync + 'static>(
     // the first look only sets the starting point: old messages and calls are not news
     let mut last_id: Option<i64> = None;
     let mut last_states: Option<Vec<CallState>> = None;
-    let mut last_updates: Option<HashMap<String, i64>> = None;
+    // what each notification said: apps re-post old ones unchanged (e.g. after a sync), and
+    // only a new one or new text is news
+    let mut last_notes: Option<HashMap<String, Said>> = None;
     let mut last_battery = None;
     let mut tick: u32 = 0;
     let mut ticker = tokio::time::interval(every);
@@ -101,11 +106,14 @@ async fn poll<S: Shell + Send + Sync + 'static>(
         }
         match phone.notifications().await {
             Ok(list) => {
-                let updates: HashMap<String, i64> =
-                    list.iter().map(|n| (n.key.clone(), n.updated)).collect();
-                if let Some(old) = &last_updates {
+                let notes: HashMap<_, _> = list
+                    .iter()
+                    .map(|n| (n.key.clone(), (n.title.clone(), n.text.clone())))
+                    .collect();
+                if let Some(old) = &last_notes {
                     for n in list {
-                        if !n.ongoing && !n.summary && old.get(&n.key) != Some(&n.updated) {
+                        let said = old.get(&n.key).map(|(title, text)| (title, text));
+                        if !n.ongoing && !n.summary && said != Some((&n.title, &n.text)) {
                             let _ = events.send(Event::NotificationPosted {
                                 serial: serial.clone(),
                                 notification: n,
@@ -113,7 +121,7 @@ async fn poll<S: Shell + Send + Sync + 'static>(
                         }
                     }
                 }
-                last_updates = Some(updates);
+                last_notes = Some(notes);
             }
             Err(e) => tracing::debug!(serial, error = %e, "notification poll failed"),
         }

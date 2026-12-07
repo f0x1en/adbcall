@@ -582,6 +582,31 @@ async fn new_sms_and_call_changes_become_events() {
         }
         other => panic!("expected notification.posted, got {other:?}"),
     }
+
+    // re-posted unchanged (a newer update time only) is not news; new text is
+    let chat = |time: u32, text: &str| {
+        format!(
+            "  Notification List:
+    NotificationRecord(0x2: pkg=org.example.chat)
+      flags=0x10
+      key=0|org.example.chat|7|null|10100
+            extras={{
+                android.title=String (Ann)
+                android.text=String ({text})
+            }}
+      mUpdateTimeMs={time}(x)
+"
+        )
+    };
+    *phone.notifications.lock().unwrap() = chat(30, "hello");
+    tokio::time::sleep(Duration::from_millis(100)).await; // a few polls
+    *phone.notifications.lock().unwrap() = chat(40, "hello again");
+    match c.event().await {
+        Event::NotificationPosted {
+            notification: n, ..
+        } => assert_eq!(n.text.as_deref(), Some("hello again")),
+        other => panic!("expected notification.posted, got {other:?}"),
+    }
     d.stop().await.unwrap();
 }
 
