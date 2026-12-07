@@ -1,4 +1,0 @@
-/* Classes: disconnected, charging, low, unread. No colors of its own: uses the bar's. */
-#custom-phone.disconnected { opacity: 0.4; }
-#custom-phone.low { font-weight: bold; }
-#custom-phone.unread { font-weight: bold; }

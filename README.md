@@ -38,11 +38,11 @@ adbcall
 | Calls: see ringing, answer, hang up, dial | yes | ringing only (answer on phone) |
 | Call log, contacts (read and edit) | yes | contacts read |
 | Phone notifications on the PC | yes | yes, plus reply in some apps |
-| Battery, signal, unread in the bar | yes (waybar) | yes (tray) |
+| Battery, signal, unread SMS | yes (`adbcall status`, TUI) | yes (tray) |
 | Wi-Fi | yes (adb over Wi-Fi) | yes |
 | Send files and links to the phone | yes | yes |
 | Clipboard, media control | no (screen and clipboard: use [scrcpy](https://github.com/Genymobile/scrcpy)) | yes |
-| Desktop | any; made for Sway (waybar, mako, fuzzel) + a terminal UI | KDE, GNOME via GSConnect |
+| Desktop | any; made for Sway (mako, fuzzel) + a terminal UI | KDE, GNOME via GSConnect |
 
 ## What works
 
@@ -131,7 +131,7 @@ USB and Wi-Fi at once counts once; `adbcall devices` shows the other link as `se
 
 ## Desktop
 
-Made for Sway with waybar, mako and fuzzel (any notification daemon with actions works).
+Made for Sway with mako and fuzzel (any notification daemon with actions works).
 
 **Popups.** `adbcall watch --desktop` shows phone notifications, ringing calls and new SMS
 as desktop popups. Clicking a ringing popup answers; clicking an SMS popup opens a fuzzel
@@ -143,14 +143,9 @@ shows once. Start it with Sway:
 exec adbcall watch --desktop
 ```
 
-**Bar.** `adbcall status --waybar` keeps printing JSON lines for a waybar `custom` module:
-battery and unread SMS as text; model, link, battery and SIMs in the tooltip; classes
-`disconnected`, `charging`, `low` and `unread` for styling. See
-[`contrib/waybar/`](contrib/waybar/). `adbcall status` prints the same once.
-
 **Menu.** `adbcall menu` opens fuzzel with: Send SMS, Call, Answer, Hang up, Wi-Fi: enable,
 Open TUI. Contacts are listed by name; a typed number works too. Bind it in Sway, e.g.
-`bindsym $mod+p exec adbcall menu`, or use it as the waybar click.
+`bindsym $mod+p exec adbcall menu`.
 
 **Send to phone.** `adbcall send FILE...` copies files to the phone's Download folder (the
 gallery and file apps see them at once); `adbcall send https://...` opens a link on the

@@ -46,11 +46,7 @@ enum Cmd {
     /// SIM cards: carrier, state, network, signal, defaults.
     Sims,
     /// Phone model, Android version, battery, unread SMS and link (USB or Wi-Fi).
-    Status {
-        /// Keep printing JSON lines for a waybar `custom` module (`return-type: json`).
-        #[arg(long)]
-        waybar: bool,
-    },
+    Status,
     /// Read and send SMS.
     #[command(subcommand)]
     Sms(SmsCmd),
@@ -287,10 +283,6 @@ pub async fn run(args: impl IntoIterator<Item = OsString>, term: &mut Term<'_>) 
         );
         return 1;
     };
-    if let Cmd::Status { waybar: true } = cli.cmd {
-        crate::desktop::waybar(&socket, cli.device.as_deref(), &mut term.out).await;
-        return 0;
-    }
     if let Cmd::Menu = cli.cmd {
         crate::desktop::menu(&socket, cli.device.as_deref()).await;
         return 0;
@@ -440,7 +432,7 @@ impl Ctx<'_> {
                     }
                 }
             }
-            Cmd::Status { .. } => self.status(target, term).await?,
+            Cmd::Status => self.status(target, term).await?,
             Cmd::Sims => {
                 let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, target).await?;
                 if !self.json(term, &sims) {
