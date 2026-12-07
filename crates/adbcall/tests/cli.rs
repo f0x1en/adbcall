@@ -105,7 +105,7 @@ async fn env() -> Env {
         _dir: dir,
     };
     for _ in 0..100 {
-        if cli(&env, &["info"], "", false).await.0 == 0 {
+        if cli(&env, &["status"], "", false).await.0 == 0 {
             return env;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

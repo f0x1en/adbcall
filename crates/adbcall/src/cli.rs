@@ -42,11 +42,9 @@ pub struct Cli {
 enum Cmd {
     /// Phones known to adb.
     Devices,
-    /// Android version and maker.
-    Info,
     /// SIM cards: carrier, state, network, signal, defaults.
     Sims,
-    /// Battery, unread SMS and link (USB or Wi-Fi).
+    /// Phone model, Android version, battery, unread SMS and link (USB or Wi-Fi).
     Status {
         /// Keep printing JSON lines for a waybar `custom` module (`return-type: json`).
         #[arg(long)]
@@ -431,16 +429,6 @@ impl Ctx<'_> {
                     }
                 }
             }
-            Cmd::Info => {
-                let i: DeviceInfo = self.get(m::PHONE_INFO, target).await?;
-                if !self.json(term, &i) {
-                    let _ = writeln!(
-                        term.out,
-                        "{} {}, Android {} (SDK {})",
-                        i.manufacturer, i.model, i.release, i.sdk
-                    );
-                }
-            }
             Cmd::Status { .. } => self.status(target, term).await?,
             Cmd::Sims => {
                 let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, target).await?;
@@ -566,8 +554,16 @@ impl Ctx<'_> {
     }
 
     async fn status(&mut self, target: Value, term: &mut Term<'_>) -> Res {
+        let i: DeviceInfo = self.get(m::PHONE_INFO, target.clone()).await?;
         let s: m::PhoneStatus = self.get(m::PHONE_STATUS, target).await?;
-        if !self.json(term, &s) {
+        let mut both = serde_json::to_value(&s).map_err(|e| e.to_string())?;
+        both["device"] = serde_json::to_value(&i).map_err(|e| e.to_string())?;
+        if !self.json(term, &both) {
+            let _ = writeln!(
+                term.out,
+                "{} {}, Android {} (SDK {})",
+                i.manufacturer, i.model, i.release, i.sdk
+            );
             let link = if s.link == "wifi" { "Wi-Fi" } else { "USB" };
             let battery = s.status.battery.map_or_else(String::new, |b| {
                 let charging = if b.charging { " (charging)" } else { "" };
