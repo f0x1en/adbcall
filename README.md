@@ -50,7 +50,7 @@ adbcall
 |---|---|---|
 | SMS | messages, threads, new-message events | send (single and multipart), pick the SIM, wait for sent/failed |
 | Calls | call log, call state per SIM, ringing events | dial (pick the SIM), answer, hang up |
-| Contacts | SIM, phone storage, app-synced (read-only) | create, edit, delete on the SIM and in phone storage |
+| Contacts | SIM, phone storage, app-synced (read-only) | create (phone storage by default), edit, delete; export and import vCard |
 | Notifications | all apps' notifications, new-notification events, desktop popups | |
 | Battery | level, charging, change events | |
 | SIM | carrier, country, state, network, signal, default SIM for SMS/calls/data | |
@@ -168,6 +168,13 @@ until Ctrl+C), and `--audio` adds the microphone to a video. `OUT` is a file or 
 (default `~/Pictures/Phone/cam-<time>.jpg|.mp4`). The phone's screen stays off and no camera
 app opens. Needs [scrcpy](https://github.com/Genymobile/scrcpy) (and ffmpeg for a photo), and
 the camera over adb works only on Android 12 and newer.
+
+**Contacts.** `adbcall contacts add NAME NUMBER` saves to phone storage, which the phone's
+Contacts app shows (`--sim` saves to the SIM instead). `adbcall contacts export FILE.vcf` saves
+every contact, from the SIM, phone storage and synced apps, to one vCard file; the same person
+in several places becomes one card. `adbcall contacts import FILE.vcf` adds a vCard file (from
+`export` or another phone's export) to phone storage and skips anyone whose number is already
+there. To move SIM contacts into phone storage: export, then import.
 
 ## Terminal UI
 

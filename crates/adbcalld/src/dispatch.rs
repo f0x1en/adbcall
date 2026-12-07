@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use adbcall_core::Shell;
+use adbcall_core::contacts::Store;
 use adbcall_proto::methods as m;
 use adbcall_proto::rpc::{RpcError, code};
 use serde::Serialize;
@@ -149,12 +150,29 @@ where
         m::CONTACTS_ADD => {
             let p: m::ContactAdd = parse(params)?;
             let phone = devices.pick(p.device.as_deref()).await?;
-            json(
-                phone
-                    .add_contact(p.store, &p.name, &p.number)
-                    .await
-                    .map_err(rpc)?,
-            )
+            if p.more_numbers.is_empty() {
+                json(
+                    phone
+                        .add_contact(p.store, &p.name, &p.number)
+                        .await
+                        .map_err(rpc)?,
+                )
+            } else if p.store == Store::Phone {
+                let numbers: Vec<&str> = std::iter::once(p.number.as_str())
+                    .chain(p.more_numbers.iter().map(String::as_str))
+                    .collect();
+                json(
+                    phone
+                        .add_phone_contact(&p.name, &numbers)
+                        .await
+                        .map_err(rpc)?,
+                )
+            } else {
+                Err(RpcError::new(
+                    code::INVALID_PARAMS,
+                    "a SIM contact has one number".to_owned(),
+                ))
+            }
         }
         m::CONTACTS_EDIT => {
             let p: m::ContactEdit = parse(params)?;

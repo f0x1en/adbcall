@@ -477,10 +477,6 @@ async fn refuses_edits_that_could_lose_data_or_belong_to_apps() {
         p.edit_contact(multi, "M", "+1").await,
         Err(Error::Unsupported(_))
     ));
-    assert!(matches!(
-        p.delete_contact(multi).await,
-        Err(Error::Unsupported(_))
-    ));
     let wa = find(&all, "Wa Friend")[0];
     assert!(matches!(
         p.delete_contact(wa).await,

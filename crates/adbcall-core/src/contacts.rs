@@ -246,11 +246,23 @@ impl<S: Shell> Phone<S> {
                     .rfind(|c| c.name == name && c.number == number)
                     .unwrap_or_else(|| unreachable!("counted above")))
             }
-            Store::Phone => self.add_phone_contact(name, number).await,
+            Store::Phone => self.add_phone_contact(name, &[number]).await,
         }
     }
 
-    async fn add_phone_contact(&self, name: &str, number: &str) -> Result<Contact> {
+    /// Add a contact with one or more numbers to phone storage; returns its first number.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an empty name, no number or an unusable number,
+    /// [`Error::Rejected`] if the phone did not store it.
+    pub async fn add_phone_contact(&self, name: &str, numbers: &[&str]) -> Result<Contact> {
+        check_name(name)?;
+        if numbers.is_empty() {
+            return Err(Error::Invalid("no number".into()));
+        }
+        for n in numbers {
+            check_number(n)?;
+        }
         // a unique marker finds the new raw contact exactly, without guessing "the newest"
         let marker = format!(
             "adbcall-{}",
@@ -289,10 +301,12 @@ impl<S: Shell> Phone<S> {
             .ok_or_else(|| Error::Rejected("the phone did not create the contact".into()))?
             .id;
         let data = format!("{CONTACTS}/data");
-        for (mime, value, extra) in [
-            ("name", name, String::new()),
-            ("phone_v2", number, format!(" {}", bind("data2", 'i', "2"))), // data2=2: mobile
-        ] {
+        let rows = std::iter::once(("name", name, String::new())).chain(
+            numbers
+                .iter()
+                .map(|n| ("phone_v2", *n, format!(" {}", bind("data2", 'i', "2")))), // data2=2: mobile
+        );
+        for (mime, value, extra) in rows {
             run_ok(
                 self.shell(),
                 &format!(
@@ -454,13 +468,8 @@ impl<S: Shell> Phone<S> {
                     Err(Error::Rejected(SIM_REFUSED.into()))
                 }
             }
+            // the whole contact goes, with all its numbers
             ContactSource::Phone { raw_id, .. } => {
-                if contact.numbers_in_contact > 1 {
-                    return Err(Error::Unsupported(format!(
-                        "{} has {} numbers; delete it on the phone",
-                        contact.name, contact.numbers_in_contact
-                    )));
-                }
                 run_ok(
                     self.shell(),
                     &format!(

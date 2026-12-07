@@ -259,6 +259,9 @@ pub struct ContactAdd {
     pub name: String,
     /// Number.
     pub number: String,
+    /// More numbers for the same contact (phone storage only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_numbers: Vec<String>,
 }
 
 /// `contacts.edit`

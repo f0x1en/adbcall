@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, ClientError};
 use crate::output::{Names, Style, call_kind, duration, fit, notification_line, sms_country, when};
+use crate::vcard;
 
 /// Use your Android phone's SMS, calls, contacts and SIM from this PC (needs adbcalld).
 #[derive(Debug, Parser)]
@@ -195,11 +196,11 @@ enum ContactsCmd {
         /// Part of a name.
         filter: Option<String>,
     },
-    /// Add a contact (to the SIM unless --phone).
+    /// Add a contact to phone storage (shown in the phone's Contacts app), or to the SIM.
     Add {
-        /// Store in phone storage instead of the SIM.
+        /// Store on the SIM card instead of phone storage.
         #[arg(long)]
-        phone: bool,
+        sim: bool,
         /// Name.
         name: String,
         /// Number.
@@ -218,6 +219,16 @@ enum ContactsCmd {
     Delete {
         /// Name (part of it) or number.
         who: String,
+    },
+    /// Save all contacts (SIM, phone and synced apps) to one vCard file.
+    Export {
+        /// File to write, e.g. contacts.vcf; `-` for standard output.
+        file: PathBuf,
+    },
+    /// Add the contacts of a vCard file to phone storage; numbers already there are skipped.
+    Import {
+        /// A .vcf file, e.g. from `contacts export` or another phone.
+        file: PathBuf,
     },
 }
 
@@ -803,12 +814,8 @@ impl Ctx<'_> {
                     }
                 }
             }
-            ContactsCmd::Add {
-                phone,
-                name,
-                number,
-            } => {
-                let store = if *phone { Store::Phone } else { Store::Sim };
+            ContactsCmd::Add { sim, name, number } => {
+                let store = if *sim { Store::Sim } else { Store::Phone };
                 let added: Contact = self
                     .get(
                         m::CONTACTS_ADD,
@@ -849,8 +856,13 @@ impl Ctx<'_> {
                     if !term.interactive {
                         return Err("deleting needs --yes when not run in a terminal".into());
                     }
+                    let more = match contact.numbers_in_contact {
+                        0 | 1 => String::new(),
+                        2 => " and its other number".to_owned(),
+                        n => format!(" and its {} other numbers", n - 1),
+                    };
                     let q = format!(
-                        "delete {} ({}) from {}?",
+                        "delete {} ({}{more}) from {}?",
                         contact.name,
                         contact.number,
                         source_name(&contact.source)
@@ -869,6 +881,118 @@ impl Ctx<'_> {
                     let _ = writeln!(term.out, "deleted {} ({})", contact.name, contact.number);
                 }
             }
+            ContactsCmd::Export { file } => self.export_contacts(file, term).await?,
+            ContactsCmd::Import { file } => self.import_contacts(file, term).await?,
+        }
+        Ok(())
+    }
+
+    async fn export_contacts(&mut self, file: &std::path::Path, term: &mut Term<'_>) -> Res {
+        let all: Vec<Contact> = self.get(m::CONTACTS_LIST, self.target()).await?;
+        let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, self.target()).await?;
+        let country = sms_country(&sims);
+        let country = country.as_deref();
+        // one card per name: the same person on the SIM and in an app becomes one card
+        let mut cards: Vec<vcard::Card> = Vec::new();
+        for c in all {
+            let key = Number::parse(&c.number, country);
+            match cards.iter_mut().find(|k| k.name == c.name) {
+                Some(k) => {
+                    if !k.numbers.iter().any(|n| Number::parse(n, country) == key) {
+                        k.numbers.push(c.number);
+                    }
+                }
+                None => cards.push(vcard::Card {
+                    name: c.name,
+                    numbers: vec![c.number],
+                }),
+            }
+        }
+        cards.sort_by_key(|c| c.name.to_lowercase());
+        let text = vcard::write(&cards);
+        if file.as_os_str() == "-" {
+            let _ = term.out.write_all(text.as_bytes());
+        } else {
+            std::fs::write(file, text)
+                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            let summary = json!({"file": file, "contacts": cards.len()});
+            if !self.json(term, &summary) {
+                let _ = writeln!(
+                    term.out,
+                    "saved {} contacts to {}",
+                    cards.len(),
+                    file.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn import_contacts(&mut self, file: &std::path::Path, term: &mut Term<'_>) -> Res {
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let cards = vcard::parse(&text);
+        if cards.is_empty() {
+            return Err(format!("no contacts with a number in {}", file.display()));
+        }
+        let all: Vec<Contact> = self.get(m::CONTACTS_LIST, self.target()).await?;
+        let sims: Vec<SimSlot> = self.get(m::SIMS_LIST, self.target()).await?;
+        let country = sms_country(&sims);
+        let country = country.as_deref();
+        // only phone storage counts: SIM contacts are copied in, so they show in one place
+        let mut known: Vec<Number> = all
+            .iter()
+            .filter(|c| matches!(c.source, ContactSource::Phone { .. }))
+            .map(|c| Number::parse(&c.number, country))
+            .collect();
+        let (mut added, mut skipped, mut failed) = (0, 0, 0);
+        for card in cards {
+            let numbers: Vec<Number> = card
+                .numbers
+                .iter()
+                .map(|n| Number::parse(n, country))
+                .collect();
+            if numbers.iter().any(|n| known.contains(n)) {
+                skipped += 1;
+                continue;
+            }
+            let params = json!({
+                "store": Store::Phone,
+                "name": card.name,
+                "number": card.numbers[0],
+                "more_numbers": &card.numbers[1..],
+            });
+            match self
+                .get::<Contact>(m::CONTACTS_ADD, self.with_device(params))
+                .await
+            {
+                Ok(_) => {
+                    added += 1;
+                    known.extend(numbers);
+                    if !self.cli.json {
+                        let _ = writeln!(
+                            term.out,
+                            "added {} ({})",
+                            card.name,
+                            card.numbers.join(", ")
+                        );
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    let _ = writeln!(term.err, "{}: {e}", card.name);
+                }
+            }
+        }
+        let summary = json!({"added": added, "skipped": skipped, "failed": failed});
+        if !self.json(term, &summary) {
+            let _ = writeln!(
+                term.out,
+                "{added} added, {skipped} skipped (already in phone storage), {failed} failed"
+            );
+        }
+        if failed > 0 {
+            return Err(format!("{failed} contacts were not added"));
         }
         Ok(())
     }
