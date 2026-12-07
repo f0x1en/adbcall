@@ -5,7 +5,7 @@ use crate::{Error, Result};
 /// A phone (or emulator) known to the adb server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
-    /// adb serial, e.g. `R58T40LYT5N` or `192.168.1.20:5555` for Wi-Fi.
+    /// adb serial, e.g. `R58M12ABC3D` or `192.168.1.20:5555` for Wi-Fi.
     pub serial: String,
     /// Connection state.
     pub state: DeviceState,
